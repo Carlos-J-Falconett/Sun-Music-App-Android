@@ -187,8 +187,10 @@ internal class StarryNight(val image: ImageBitmap, val bright: List<BrightStar>)
                 }
                 SkyScene.ECLIPSE -> {
                     // Up in the header's empty corner, clear of the cards
-                    val moon = m * 0.085f
-                    val cx = wf - moon * 2.6f; val cy = moon * 1.9f + 24f * u
+                    // u is about a dp on a phone: the moon sits level with the screen title, above the cards
+                    val moon = m * 0.04f
+                    // The sky starts below the status bar, so this is just under it, beside the title
+                    val cx = wf - moon * 3.5f; val cy = 26f * u
                     g.corona(c, cx, cy, moon)
                     g.scatter(wf * hf / (u * u) * 0.012f, 0f, 0f, wf, hf)
                     g.flush(c)
@@ -202,7 +204,7 @@ internal class StarryNight(val image: ImageBitmap, val bright: List<BrightStar>)
                     c.drawCircle(cx, cy, moon + 0.6f * u, paint)
                     val list = ArrayList<BrightStar>()
                     // The "diamond ring": one bright bead of sunlight on the moon's edge
-                    list += BrightStar(cx - moon * 0.64f, cy + moon * 0.77f, u * 2.2f, 0f, 1f, true)
+                    list += BrightStar(cx - moon * 0.64f, cy + moon * 0.77f, u * 2.2f, 0f, 1f, false)
                     repeat((wf * hf / (u * u) / 12000f).toInt().coerceIn(10, 34)) { i ->
                         var p: Offset
                         do { p = Offset(rng.nextFloat() * wf, rng.nextFloat() * hf) } while (kotlin.math.hypot(p.x - cx, p.y - cy) < moon * 2.6f)

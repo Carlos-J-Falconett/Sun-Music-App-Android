@@ -33,7 +33,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -406,25 +405,6 @@ internal fun ConstellationSky(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(
-                    Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(SpaceTheme.glass)
-                        .border(1.dp, SpaceTheme.glassBorder, CircleShape)
-                        .clickable(enabled = interactive, onClickLabel = "Recenter the sky") {
-                            ui.query = ""
-                            ui.searchOpen = false
-                            ui.railLetter = null
-                            ui.outlineLetter = null
-                            ui.outlineArtistId = null
-                            val h = homeTarget(data, isWide)
-                            camera.launchGlide(scope, h.first, h.second, h.third, glideMs)
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.MyLocation, contentDescription = "Recenter", tint = SpaceTheme.textLabel, modifier = Modifier.size(20.dp))
-                }
                 Minimap(data, camera)
             }
 

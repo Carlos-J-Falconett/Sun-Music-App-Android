@@ -265,6 +265,8 @@ fun SettingsScreen(
                         )
                         }
 
+                        // The space look has its own star colours, so the accent picker doesn't apply
+                        if (!spaceStyle) {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 18.dp), color = colors.cardBorder)
 
                         Text("Accent color", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = colors.ink)
@@ -287,6 +289,7 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                        }
                         }
 
                         if (!spaceStyle) {
