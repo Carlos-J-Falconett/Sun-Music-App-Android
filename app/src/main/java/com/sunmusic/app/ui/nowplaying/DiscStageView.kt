@@ -98,6 +98,7 @@ import com.sunmusic.app.core.model.Track
 import com.sunmusic.app.ui.components.SunArtworkSurface
 import com.sunmusic.app.ui.components.rememberLivePositionMs
 import com.sunmusic.app.ui.theme.LocalAppSettings
+import com.sunmusic.app.ui.constellation.softTextBacking
 import com.sunmusic.app.ui.theme.LocalSunColors
 import com.sunmusic.app.ui.theme.SunMonoTinyStyle
 import kotlinx.coroutines.delay
@@ -896,6 +897,7 @@ fun DiscStageView(
                     modifier = Modifier
                         .offset(y = readoutTop)
                         .alpha(if (isObscured) 0f else 1f)
+                        .softTextBacking(LocalAppSettings.current.constellationLibrary)
                 )
             }
         }

@@ -1,5 +1,6 @@
 package com.sunmusic.app.ui.nowplaying
 
+import com.sunmusic.app.ui.constellation.softTextBacking
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -487,19 +488,22 @@ private fun WideNowPlayingHeader(
         }
         Spacer(modifier = Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
+            val backed = spaceLook()
             Text(
                 text = track?.title ?: "Nothing Playing",
                 style = MaterialTheme.typography.displaySmall.copy(fontSize = 26.sp, lineHeight = 30.sp),
                 color = colors.ink,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.softTextBacking(backed)
             )
             Text(
                 text = if (track != null) "${track.artist} · ${track.album}" else "Select a song from your Shelf",
                 style = SunMonoTinyStyle.copy(fontSize = 13.sp, letterSpacing = 0.3.sp),
                 color = colors.secondaryInk,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.softTextBacking(backed)
             )
         }
     }
@@ -523,17 +527,20 @@ private fun NowPlayingHeaderRow(
         }
         Spacer(modifier = Modifier.width(6.dp))
         Column(modifier = Modifier.weight(1f)) {
+            val backed = spaceLook()
             Text(
                 text = "NOW PLAYING",
                 style = SunMonoMicroStyle.copy(fontWeight = FontWeight.Bold),
-                color = colors.ink
+                color = colors.ink,
+                modifier = Modifier.softTextBacking(backed)
             )
             Text(
                 text = sourceLabel,
                 style = SunMonoTinyStyle,
                 color = colors.secondaryInk,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.softTextBacking(backed)
             )
         }
     }
@@ -656,7 +663,8 @@ private fun TrackMetadataBlock(
             ),
             color = colors.ink,
             maxLines = if (compact) 2 else 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.softTextBacking(spaceLook())
         )
         Spacer(modifier = Modifier.height(3.dp))
         Text(
@@ -664,7 +672,8 @@ private fun TrackMetadataBlock(
             fontSize = if (compact) 14.sp else 15.sp,
             color = colors.secondaryInk,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.softTextBacking(spaceLook())
         )
 
         if (track != null && containingPlaylists.isNotEmpty()) {
