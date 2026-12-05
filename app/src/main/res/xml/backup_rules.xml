@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Keystore-encrypted credentials can't be decrypted on another device; music copies are too large. -->
+<full-backup-content>
+    <exclude domain="file" path="secure_creds/" />
+    <exclude domain="file" path="Music/" />
+    <exclude domain="file" path="sun_artwork/" />
+</full-backup-content>

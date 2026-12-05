@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="secure_creds/" />
+        <exclude domain="file" path="Music/" />
+        <exclude domain="file" path="sun_artwork/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="secure_creds/" />
+    </device-transfer>
+</data-extraction-rules>

@@ -1,0 +1,27 @@
+*.iml
+.gradle
+/local.properties
+/.idea/
+.DS_Store
+/build
+/app/build
+/captures
+.externalNativeBuild
+.cxx
+android-musicapp.zip
+android-musicapp/__MACOSX/
+.kotlin/
+
+# Personal files: recordings, screenshots and chat attachments stay on this computer
+*.mp4
+*.mov
+relay-attachments/
+nowplaying_adjustments.jpg
+
+# Listening data never goes in the repo: stats, history and recaps live in the app's database on each
+# phone. Exported backups (which contain them) stay out too.
+*.sunbackup.zip
+*.sunbackup
+*.db
+*.db-shm
+*.db-wal
