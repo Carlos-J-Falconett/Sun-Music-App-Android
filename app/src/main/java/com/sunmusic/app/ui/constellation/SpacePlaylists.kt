@@ -166,7 +166,7 @@ fun SpacePlaylistsScreen(
 
     val base = LocalSunColors.current
     CompositionLocalProvider(LocalSunColors provides spaceSunColors(base)) {
-        StarryNightBackground(Modifier.fillMaxSize(), reducedMotion = reducedMotion, scene = SkyScene.NEBULA) {
+        StarryNightBackground(Modifier.fillMaxSize(), reducedMotion = reducedMotion, scene = SkyScene.NEBULA, underStatusBar = true, scrollParallax = 0.5f) {
             AnimatedContent(
                 targetState = open,
                 transitionSpec = {
@@ -216,30 +216,38 @@ private fun PlanetSystems(
 ) {
     val columns = if (LocalWideLayout.current) 5 else 3
     // Planet sizes follow song counts (log scale) within each section
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomPaddingDp.dp + 24.dp)) {
-        item(key = "header") {
-            SunRootHeader(title = "Playlists") {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val compactHeader = maxHeight < 420.dp
+        Column(Modifier.fillMaxSize()) {
+            SunRootHeader(title = "Playlists", compact = compactHeader) {
                 PillButton("New", Icons.Rounded.Add, primary = false, enabled = true, onClick = onNew)
             }
-        }
-        sections.forEach { (name, items) ->
-            if (items.isEmpty()) return@forEach
-            val maxSongs = items.maxOf { it.tracks.size }.coerceAtLeast(1)
-            item(key = "cap:$name") {
-                Text(
-                    "$name · ${items.size}",
-                    style = SpaceTheme.caption,
-                    modifier = Modifier.padding(start = 20.dp, top = 22.dp, bottom = 4.dp)
-                )
-            }
-            val rows = items.chunked(columns)
-            itemsIndexed(rows, key = { i, row -> "$name:$i:" + row.first().id }) { _, row ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    row.forEach { item ->
-                        val share = ln(1f + item.tracks.size) / ln(1f + maxSongs)
-                        PlanetCell(item, sizeScale = 0.62f + 0.38f * share, modifier = Modifier.weight(1f), onClick = { onOpen(item) })
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(bottom = bottomPaddingDp.dp + 24.dp)
+            ) {
+                sections.forEach { (name, items) ->
+                    if (items.isEmpty()) return@forEach
+                    val maxSongs = items.maxOf { it.tracks.size }.coerceAtLeast(1)
+                    item(key = "cap:$name") {
+                        Text(
+                            "$name · ${items.size}",
+                            style = SpaceTheme.caption.copy(color = SpaceTheme.textLabel),
+                            modifier = Modifier
+                                .padding(start = 20.dp, top = 22.dp, bottom = 4.dp)
+                                .softTextBacking()
+                        )
                     }
-                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                    val rows = items.chunked(columns)
+                    itemsIndexed(rows, key = { i, row -> "$name:$i:" + row.first().id }) { _, row ->
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                            row.forEach { item ->
+                                val share = ln(1f + item.tracks.size) / ln(1f + maxSongs)
+                                PlanetCell(item, sizeScale = 0.62f + 0.38f * share, modifier = Modifier.weight(1f), onClick = { onOpen(item) })
+                            }
+                            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
                 }
             }
         }
@@ -250,25 +258,35 @@ private fun PlanetSystems(
 private fun PlanetCell(item: PlanetItem, sizeScale: Float, modifier: Modifier, onClick: () -> Unit) {
     Column(
         modifier
-            .clip(RoundedCornerShape(16.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = "${item.title}, ${item.kindLabel}, ${item.tracks.size} songs" }
             .padding(vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(Modifier.size(108.dp), contentAlignment = Alignment.Center) {
-            SpacePlanet(item, size = 108.dp * sizeScale, spin = 0f)
+            SpacePlanet(item, size = 108.dp * sizeScale, spin = { 0f })
         }
         Spacer(Modifier.height(6.dp))
-        Text(
-            item.title, style = SpaceTheme.body14.copy(fontWeight = FontWeight.SemiBold, color = SpaceTheme.textPrimary),
-            maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 6.dp)
-        )
-        Text(
-            "${item.tracks.size} song${if (item.tracks.size == 1) "" else "s"}",
-            style = SpaceTheme.meta12, maxLines = 1, textAlign = TextAlign.Center
-        )
+        Column(
+            modifier = Modifier
+                .padding(horizontal = 8.dp)
+                .softTextBacking(reachScale = 0.6f),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                item.title,
+                style = SpaceTheme.body14.copy(fontWeight = FontWeight.SemiBold, color = SpaceTheme.textPrimary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                "${item.tracks.size} song${if (item.tracks.size == 1) "" else "s"}",
+                style = SpaceTheme.meta12,
+                maxLines = 1,
+                textAlign = TextAlign.Center
+            )
+        }
     }
 }
 
@@ -283,12 +301,11 @@ private fun PlanetView(
     onPlay: (index: Int?, shuffle: Boolean) -> Unit,
     onDetails: () -> Unit
 ) {
-    val spin = if (reducedMotion) 0f else {
-        val t by rememberInfiniteTransition(label = "spin").animateFloat(
-            0f, 1f, infiniteRepeatable(tween(90_000, easing = LinearEasing)), label = "spin"
-        )
-        t
-    }
+    // Read only while drawing, so the slow turn never recomposes the screen (and its song list) per frame.
+    val spinState = if (reducedMotion) null else rememberInfiniteTransition(label = "spin").animateFloat(
+        0f, 1f, infiniteRepeatable(tween(90_000, easing = LinearEasing)), label = "spin"
+    )
+    val spin: () -> Float = { spinState?.value ?: 0f }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val planetSize = minOf(maxWidth * 0.7f, 300.dp)
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomPaddingDp.dp + 24.dp)) {
@@ -297,9 +314,11 @@ private fun PlanetView(
                     Modifier.padding(start = 16.dp, top = 20.dp, end = 16.dp).fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    RoundIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back to playlists", true, onBack)
+                    RoundIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back to playlists", true, keyPress = true, onClick = onBack)
                     Spacer(Modifier.width(12.dp))
-                    Breadcrumb(listOf("Playlists" to onBack, item.title to null), true, Modifier.weight(1f))
+                    Box(Modifier.weight(1f)) {
+                        Breadcrumb(listOf("Playlists" to onBack, item.title to null), true, Modifier.softTextBacking())
+                    }
                     RoundIconButton(Icons.Rounded.Info, "${item.kindLabel} page", true, onDetails)
                 }
             }
@@ -313,11 +332,24 @@ private fun PlanetView(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, ListBacking.copy(alpha = 0.55f), ListBacking)))
-                        .padding(horizontal = 20.dp),
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                0.22f to ListBacking.copy(alpha = 0.72f),
+                                0.55f to ListBacking
+                            )
+                        )
+                        .padding(top = 12.dp, start = 20.dp, end = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(item.title, style = SpaceTheme.artistTitle, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        item.title,
+                        style = SpaceTheme.artistTitle,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.softTextBacking()
+                    )
                     Text(
                         "${item.kindLabel} · ${item.tracks.size} song${if (item.tracks.size == 1) "" else "s"} · ${ArtistCredits.formatTotalMinutes(item.tracks.sumOf { it.durationMs })}",
                         style = SpaceTheme.meta.copy(fontSize = 14.sp), textAlign = TextAlign.Center
@@ -399,9 +431,9 @@ private fun NewPlaylistDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit)
 
 /** A planet for [item]; [spin] (0–1, one full turn) moves its surface features round. */
 @Composable
-internal fun SpacePlanet(item: PlanetItem, size: Dp, spin: Float, modifier: Modifier = Modifier) {
+internal fun SpacePlanet(item: PlanetItem, size: Dp, spin: () -> Float, modifier: Modifier = Modifier) {
     Canvas(modifier.size(size)) {
-        drawPlanet(item, Offset(this.size.width / 2f, this.size.height / 2f), this.size.minDimension * 0.36f, spin)
+        drawPlanet(item, Offset(this.size.width / 2f, this.size.height / 2f), this.size.minDimension * 0.36f, spin())
     }
 }
 

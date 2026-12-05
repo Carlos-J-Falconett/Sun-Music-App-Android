@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
@@ -21,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.sunmusic.app.ui.constellation.softTextBacking
+import com.sunmusic.app.ui.theme.LocalAppSettings
 import com.sunmusic.app.ui.theme.LocalSunColors
 
 /**
@@ -29,7 +32,7 @@ import com.sunmusic.app.ui.theme.LocalSunColors
  */
 val LocalWideLayout = compositionLocalOf { false }
 
-/** Tab pill drawn centred in a root screen's header row on wide layouts; null elsewhere. */
+/** Tab pill drawn beside the title in a root screen's header row on wide layouts; null elsewhere. */
 val LocalHeaderTabPill = compositionLocalOf<(@Composable (Modifier) -> Unit)?> { null }
 
 @Composable
@@ -38,11 +41,15 @@ fun HeaderTabPillSlot(modifier: Modifier = Modifier) {
 }
 
 /**
- * Shared top inset and fixed row height for every root tab header so page titles, the centred wide
- * tab pill, and action buttons stay locked in place when switching tabs.
+ * Shared top inset, fixed row height, horizontal padding, and title slot width for every root tab
+ * header so page titles, the wide tab pill, and action buttons stay locked in the exact same
+ * position when switching tabs.
  */
 val SunRootHeaderTopPadding = 12.dp
 val SunRootHeaderHeight = 56.dp
+val SunRootHeaderHorizontalPadding = 20.dp
+val SunRootHeaderGap = 12.dp
+val SunRootHeaderTitleWidth = 152.dp
 
 @Composable
 fun SunRootHeader(
@@ -53,13 +60,18 @@ fun SunRootHeader(
 ) {
     val colors = LocalSunColors.current
     val isWide = LocalWideLayout.current
+    val spaceBacking = LocalAppSettings.current.constellationLibrary
     val rowHeight = if (compact) 48.dp else SunRootHeaderHeight
     val topPad = if (compact) 2.dp else SunRootHeaderTopPadding
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 20.dp, top = topPad)
+            .padding(
+                start = SunRootHeaderHorizontalPadding,
+                end = SunRootHeaderHorizontalPadding,
+                top = topPad
+            )
             .height(rowHeight),
         contentAlignment = Alignment.CenterStart
     ) {
@@ -67,10 +79,10 @@ fun SunRootHeader(
             Row(
                 modifier = Modifier.fillMaxSize(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(SunRootHeaderGap)
             ) {
                 Box(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.width(SunRootHeaderTitleWidth),
                     contentAlignment = Alignment.CenterStart
                 ) {
                     Text(
@@ -78,7 +90,8 @@ fun SunRootHeader(
                         style = if (compact) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displaySmall,
                         color = colors.ink,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.softTextBacking(spaceBacking)
                     )
                 }
                 HeaderTabPillSlot()
@@ -104,6 +117,7 @@ fun SunRootHeader(
                     modifier = Modifier
                         .weight(1f, fill = false)
                         .padding(end = 8.dp)
+                        .softTextBacking(spaceBacking)
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

@@ -227,17 +227,27 @@ fun SunAppRoot(
     onLaunchExportRecap: (YearlyRecap) -> Unit = {},
     onLaunchImportRecap: () -> Unit = {},
     onLaunchPickArtistPhoto: (String) -> Unit = {},
-    importStatusEvent: Pair<Long, String>? = null
+    importStatusEvent: Pair<Long, String>? = null,
+    onStartupContentComposed: () -> Unit = {}
 ) {
+    val loadedSettings by container.settingsState.collectAsState()
+    val settings = loadedSettings ?: return
     val scope = rememberCoroutineScope()
-    val settings by container.settingsRepository.settingsFlow.collectAsState(initial = com.sunmusic.app.core.model.AppSettings())
     val browseMode by container.settingsRepository.shelfBrowseModeFlow.collectAsState(initial = ShelfBrowseMode.ALBUMS)
     val sortOrder by container.settingsRepository.shelfSortOrderFlow.collectAsState(initial = ShelfSortOrder.NAME_AZ)
-    // null until Room delivers the first snapshot, so a cold start doesn't flash the empty-shelf state
-    val loadedSnapshot by container.libraryRepository.librarySnapshotFlow.collectAsState(initial = null)
+    // null until Room delivers the first snapshot, so a cold start doesn't flash the empty state
+    val loadedSnapshot by container.librarySnapshotState.collectAsState()
     val isLibraryLoaded = loadedSnapshot != null
     val snapshot = loadedSnapshot ?: remember { com.sunmusic.app.core.library.LibrarySnapshot() }
-    val sessions by container.libraryRepository.listenSessionsFlow.collectAsState(initial = emptyList())
+    val preloadedSky by com.sunmusic.app.ui.constellation.SkyPreload.ready.collectAsState()
+    val skyReadyForFirstFrame = !settings.constellationLibrary ||
+        com.sunmusic.app.ui.constellation.SkyPreload.visibleArtists(snapshot.artists).isEmpty() ||
+        com.sunmusic.app.ui.constellation.SkyPreload.peek(snapshot.artists) != null ||
+        preloadedSky?.layout?.constellations?.isNotEmpty() == true
+    if (isLibraryLoaded && skyReadyForFirstFrame) {
+        onStartupContentComposed()
+    }
+    val sessions by container.listenSessionsState.collectAsState()
     val linkedFolders by container.libraryRepository.linkedFoldersFlow.collectAsState(initial = emptyList())
     val playbackIssues by container.libraryRepository.playbackIssuesFlow.collectAsState(initial = emptyList())
     val serverConfig by container.mediaServerRepository.serverConfigFlow.collectAsState(initial = MediaServerConfig())
@@ -370,14 +380,8 @@ fun SunAppRoot(
             previewCurrentYearEarly = settings.previewYearlyRecapEarly
         )
     }
-    // Constellation library: prepare the sky (layout, background, album colours) as soon as the library
-    // loads, so the Shelf tab shows it on its first frame instead of computing it when opened.
-    val preloadContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    LaunchedEffect(settings.constellationLibrary, snapshot.artists) {
-        if (settings.constellationLibrary && snapshot.artists.isNotEmpty()) {
-            com.sunmusic.app.ui.constellation.SkyPreload.prepare(preloadContext, snapshot.artists, container.artworkCache)
-        }
-    }
+    // The constellation sky (layout, background, album colours) is prepared by SunAppContainer as soon as
+    // the library loads, so the Shelf tab shows it on its first frame.
     val currentTrackPlaylists = remember(playbackState.currentTrack?.id, snapshot.playlists) {
         val tid = playbackState.currentTrack?.id ?: return@remember emptyList()
         snapshot.playlists.filter { tid in it.trackIds }
@@ -488,6 +492,7 @@ fun SunAppRoot(
                             TabRoute.Root -> when (activeTab) {
                                 RootTab.SHELF -> if (settings.constellationLibrary) ConstellationLibraryScreen(
                                     snapshot = snapshot,
+                                    isLibraryLoaded = isLibraryLoaded,
                                     sessions = sessions,
                                     artworkCache = container.artworkCache,
                                     bottomPaddingDp = bottomChromePaddingDp,

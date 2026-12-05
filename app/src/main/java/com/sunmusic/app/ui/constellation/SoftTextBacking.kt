@@ -14,7 +14,7 @@ import androidx.compose.ui.unit.dp
  * rectangles, darkest in the middle and feathering out at the edges, so it reads as a shadow rather
  * than a box. Does nothing when [enabled] is false.
  */
-fun Modifier.softTextBacking(enabled: Boolean = true): Modifier = if (!enabled) this else drawBehind {
+fun Modifier.softTextBacking(enabled: Boolean = true, reachScale: Float = 1f): Modifier = if (!enabled) this else drawBehind {
     // (horizontal reach dp, vertical reach dp, alpha): stacked, the middle is about 90% black
     val layers = arrayOf(
         floatArrayOf(28f, 16f, 0.16f),
@@ -24,7 +24,7 @@ fun Modifier.softTextBacking(enabled: Boolean = true): Modifier = if (!enabled) 
         floatArrayOf(4f, 1f, 0.45f)
     )
     for ((h, v, a) in layers) {
-        val dx = h.dp.toPx(); val dy = v.dp.toPx()
+        val dx = (h * reachScale).dp.toPx(); val dy = (v * reachScale).dp.toPx()
         val sz = Size(size.width + dx * 2f, size.height + dy * 2f)
         val r = sz.height / 2f
         drawRoundRect(Color.Black.copy(alpha = a), Offset(-dx, -dy), sz, CornerRadius(r, r))

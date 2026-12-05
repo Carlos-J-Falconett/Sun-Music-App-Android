@@ -113,7 +113,7 @@ fun StatsScreen(
             LocalSunColors provides spaceSunColors(base).copy(card = SpaceGlassCard),
             LocalStatsSpace provides true
         ) {
-            StarryNightBackground(Modifier.fillMaxSize(), reducedMotion = reducedMotion, scene = SkyScene.GALAXY) {
+            StarryNightBackground(Modifier.fillMaxSize(), reducedMotion = reducedMotion, scene = SkyScene.GALAXY, underStatusBar = true, scrollParallax = 0.5f) {
                 StatsContent(sessions, artworkCache, artistArtworkByName, savedRecaps, previewYearlyRecapEarly, onOpenYearlyRecap, onImportStandaloneRecap, onPlaySession, bottomPaddingDp)
             }
         }

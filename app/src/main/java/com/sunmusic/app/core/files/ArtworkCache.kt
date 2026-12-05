@@ -252,6 +252,15 @@ class ArtworkCache(context: Context) {
         }
     }
 
+    /** Gives decoded covers back when Android asks (the files on disk are untouched). */
+    fun trimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            memoryCache.evictAll()
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            memoryCache.trimToSize(memoryCache.maxSize() / 2)
+        }
+    }
+
     fun clearAll() {
         cacheGeneration.incrementAndGet()
         inFlightLoads.clear()

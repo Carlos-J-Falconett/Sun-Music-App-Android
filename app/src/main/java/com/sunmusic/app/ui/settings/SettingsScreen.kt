@@ -1183,7 +1183,7 @@ private fun SettingsSpaceFrame(space: Boolean, reducedMotion: Boolean, content: 
         LocalSunColors provides spaceSunColors(base).copy(card = SettingsGlass),
         LocalSettingsSpace provides true
     ) {
-        StarryNightBackground(Modifier.fillMaxSize(), reducedMotion = reducedMotion, scene = SkyScene.ECLIPSE) { content() }
+        StarryNightBackground(Modifier.fillMaxSize(), reducedMotion = reducedMotion, scene = SkyScene.ECLIPSE, underStatusBar = true, scrollParallax = 0.5f) { content() }
     }
 }
 

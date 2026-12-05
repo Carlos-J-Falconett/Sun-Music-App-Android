@@ -496,7 +496,7 @@ internal fun ConstellationAlbumView(
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = chromeAlpha() * (1f - focusT.value) }) {
             Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    RoundIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back to $artistName", interactive, onBack)
+                    RoundIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back to $artistName", interactive, keyPress = true, onClick = onBack)
                     Spacer(Modifier.width(12.dp))
                     Breadcrumb(listOf("Sky" to onSky, artistName to onArtist, album.title to null), interactive, Modifier.weight(1f))
                 }
@@ -540,7 +540,7 @@ internal fun ConstellationAlbumView(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     PillButton("Play album", Icons.Rounded.PlayArrow, primary = true, enabled = interactive) { onPlayAlbum(false) }
                     PillButton("Shuffle", Icons.Rounded.Shuffle, primary = false, enabled = interactive) { onPlayAlbum(true) }
-                    RoundIconButton(Icons.AutoMirrored.Rounded.QueueMusic, "Show all ${tracks.size} songs as a list", interactive) { showList = true }
+                    RoundIconButton(Icons.AutoMirrored.Rounded.QueueMusic, "Show all ${tracks.size} songs as a list", interactive, onClick = { showList = true })
                     RoundIconButton(Icons.Rounded.Album, "Album page", interactive, onOpenAlbumPage)
                 }
             }
@@ -958,7 +958,7 @@ private fun PlanetVersionsView(
             Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp).fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            RoundIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back to $albumTitle", true, onBack)
+            RoundIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back to $albumTitle", true, keyPress = true, onClick = onBack)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(planet.track.title.substringBefore(" (").substringBefore(" ["), style = SpaceTheme.screenTitle.copy(fontSize = 24.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)

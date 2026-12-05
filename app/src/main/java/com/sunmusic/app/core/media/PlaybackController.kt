@@ -993,6 +993,7 @@ class PlaybackController(
                 mediaController?.let { old ->
                     if (old !== controller) {
                         runCatching { old.removeListener(playerListener) }
+                        runCatching { old.release() }
                     }
                 }
                 mediaController = controller

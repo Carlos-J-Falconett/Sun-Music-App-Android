@@ -9,6 +9,7 @@ import android.graphics.Shader
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +30,14 @@ object SkyBackground {
 
     private val lock = Any()
     @Volatile private var cached: Pair<Int, ImageBitmap>? = null
+
+    /** Drops the baked library background; it is baked again the next time the sky opens. */
+    fun trimMemory() { cached = null }
+
+    fun peek(worldW: Float, worldH: Float): ImageBitmap? {
+        val key = (worldW.toInt() shl 12) xor worldH.toInt()
+        return cached?.takeIf { it.first == key }?.second
+    }
 
     fun bake(worldW: Float, worldH: Float): ImageBitmap {
         val key = (worldW.toInt() shl 12) xor worldH.toInt()
@@ -77,8 +86,11 @@ object SkyBackground {
 
 @Composable
 internal fun rememberSkyBackground(worldW: Float, worldH: Float): ImageBitmap? {
-    val img by produceState<ImageBitmap?>(null, worldW, worldH) {
-        value = withContext(Dispatchers.Default) { SkyBackground.bake(worldW, worldH) }
+    val initial = remember(worldW, worldH) { SkyBackground.peek(worldW, worldH) }
+    val img by produceState(initial, worldW, worldH) {
+        if (value == null) {
+            value = withContext(Dispatchers.Default) { SkyBackground.bake(worldW, worldH) }
+        }
     }
     return img
 }

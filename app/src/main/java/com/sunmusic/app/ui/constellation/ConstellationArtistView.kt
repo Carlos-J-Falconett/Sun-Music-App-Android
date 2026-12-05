@@ -51,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -291,8 +292,7 @@ internal data class CoverFlight(
     val othersAlpha: Float,
     val linesAlpha: Float,
     val sunCenter: Offset,
-    val sunDiameter: Float
-) {
+    val sunDiameter: Float) {
     companion object {
         val NONE = CoverFlight(-1, 0f, 1f, 1f, Offset.Zero, 0f)
     }
@@ -528,7 +528,7 @@ internal fun ConstellationArtistView(
                 Modifier.padding(start = 16.dp, top = 20.dp, end = 16.dp).fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                RoundIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back to the sky", interactive, onBack)
+                RoundIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back to the sky", interactive, keyPress = true, onClick = onBack)
                 Spacer(Modifier.width(12.dp))
                 Breadcrumb(listOf("Sky" to onSky, c.letter.toString() to onSky, c.name to null), interactive, Modifier.weight(1f))
                 RoundIconButton(Icons.Rounded.VisibilityOff, "Hide from library", interactive, onHide)
@@ -673,15 +673,40 @@ internal fun RoundIconButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     enabled: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    keyPress: Boolean = false
 ) {
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    // Keyboard-key press: the button sinks as soon as it is touched and springs back up on release. It
+    // always reaches the bottom first, so even the quickest tap shows a full press.
+    val keyScale = remember { androidx.compose.animation.core.Animatable(1f) }
+    if (keyPress) {
+        LaunchedEffect(interaction) {
+            var down: kotlinx.coroutines.Job? = null
+            interaction.interactions.collect { i ->
+                when (i) {
+                    is androidx.compose.foundation.interaction.PressInteraction.Press -> {
+                        down = launch { keyScale.animateTo(0.82f, androidx.compose.animation.core.tween(70)) }
+                    }
+                    is androidx.compose.foundation.interaction.PressInteraction.Release,
+                    is androidx.compose.foundation.interaction.PressInteraction.Cancel -> {
+                        launch {
+                            down?.join()
+                            keyScale.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.45f, stiffness = 900f))
+                        }
+                    }
+                }
+            }
+        }
+    }
     Box(
         Modifier
+            .graphicsLayer { scaleX = keyScale.value; scaleY = keyScale.value }
             .size(44.dp)
             .clip(CircleShape)
             .background(SpaceTheme.surfaceRaised.copy(alpha = 0.8f))
             .border(1.dp, SpaceTheme.border, CircleShape)
-            .clickable(enabled = enabled, onClickLabel = label, onClick = onClick),
+            .clickable(interactionSource = interaction, indication = androidx.compose.material3.ripple(), enabled = enabled, onClickLabel = label, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, contentDescription = label, tint = SpaceTheme.textBody, modifier = Modifier.size(22.dp))
@@ -701,7 +726,7 @@ internal fun PillButton(
         modifier
             .height(44.dp)
             .clip(RoundedCornerShape(22.dp))
-            .background(if (primary) SpaceTheme.accent else Color.Transparent)
+            .background(if (primary) SpaceTheme.accent else SpaceTheme.glass)
             .border(1.dp, if (primary) SpaceTheme.accent else SpaceTheme.borderStrong, RoundedCornerShape(22.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp),

@@ -572,8 +572,7 @@ object SkyLayoutEngine {
                     val h = h2 + (rng.nextFloat() * 2f - 1f) * 1.2f
                     val x = last[0] + cos(h) * step
                     val y = last[1] + sin(h) * step
-                    val taken = positions.filterNotNull().map { floatArrayOf(it.first, it.second) }
-                    if (taken.all { hypot(it[0] - x, it[1] - y) >= SpaceConstants.MIN_SPACING } || tries == 50) {
+                    if (tries == 50 || positions.all { it == null || hypot(it.first - x, it.second - y) >= SpaceConstants.MIN_SPACING }) {
                         p = floatArrayOf(x, y); h2 = h
                     }
                 }

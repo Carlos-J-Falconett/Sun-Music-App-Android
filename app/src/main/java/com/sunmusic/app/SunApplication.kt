@@ -7,20 +7,31 @@ import com.sunmusic.app.core.files.ArtworkCache
 import com.sunmusic.app.core.files.DemoLibraryGenerator
 import com.sunmusic.app.core.files.LibraryImporter
 import com.sunmusic.app.core.library.LibraryRepository
+import com.sunmusic.app.core.library.LibrarySnapshot
 import com.sunmusic.app.core.lyrics.LyricsRepository
 import com.sunmusic.app.core.media.CompositeAudioSourceResolver
 import com.sunmusic.app.core.media.PlaybackController
 import com.sunmusic.app.core.metadata.GenreInferenceEngine
 import com.sunmusic.app.core.metadata.MetadataEnrichmentEngine
+import com.sunmusic.app.core.model.AppSettings
+import com.sunmusic.app.core.model.ListenSession
 import com.sunmusic.app.core.network.AppleMusicBridge
 import com.sunmusic.app.core.network.MediaServerClient
 import com.sunmusic.app.core.network.SecureCredentialStore
 import com.sunmusic.app.core.preferences.SettingsRepository
 import com.sunmusic.app.core.stats.YearlyRecapRepository
 import com.sunmusic.app.core.sync.MediaServerRepository
+import com.sunmusic.app.ui.constellation.SkyPreload
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class SunAppContainer(application: Application) {
@@ -121,6 +132,49 @@ class SunAppContainer(application: Application) {
         sourceResolver = CompositeAudioSourceResolver(application, mediaServerRepository),
         artworkCache = artworkCache
     )
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    // Eagerly started in Application.onCreate so Room + DataStore + Constellation layout are
+    // already loaded before the first frame draws, eliminating cold-start empty flashes.
+    val settingsState: StateFlow<AppSettings?> = settingsRepository.settingsFlow
+        .stateIn(appScope, SharingStarted.Eagerly, null)
+
+    val librarySnapshotState: StateFlow<LibrarySnapshot?> = libraryRepository.librarySnapshotFlow
+        .stateIn(appScope, SharingStarted.Eagerly, null)
+
+    val listenSessionsState: StateFlow<List<ListenSession>> = libraryRepository.listenSessionsFlow
+        .stateIn(appScope, SharingStarted.Eagerly, emptyList())
+
+    init {
+        appScope.launch {
+            SkyPreload.loadSavedColors(application)
+        }
+        appScope.launch {
+            combine(
+                settingsState.filterNotNull(),
+                librarySnapshotState.filterNotNull()
+            ) { settings, snapshot ->
+                settings.constellationLibrary to snapshot.artists
+            }
+                .distinctUntilChanged { a, b ->
+                    a.first == b.first && SkyPreload.fingerprint(a.second) == SkyPreload.fingerprint(b.second)
+                }
+                .collectLatest { (constellationOn, artists) ->
+                    if (constellationOn && SkyPreload.visibleArtists(artists).isNotEmpty()) {
+                        SkyPreload.prepare(application, artists, artworkCache)
+                    }
+                }
+        }
+    }
+
+    fun isStartupReadyNow(): Boolean {
+        val settings = settingsState.value ?: return false
+        val snapshot = librarySnapshotState.value ?: return false
+        if (!settings.constellationLibrary) return true
+        if (SkyPreload.visibleArtists(snapshot.artists).isEmpty()) return true
+        return SkyPreload.peek(snapshot.artists) != null
+    }
 }
 
 class SunApplication : Application() {
@@ -128,6 +182,18 @@ class SunApplication : Application() {
         private set
 
     private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!::container.isInitialized) return
+        container.artworkCache.trimMemory(level)
+        // The baked skies are full-screen bitmaps (tens of MB on the unfolded screen). Keep them while the
+        // app is merely hidden so coming back is instant; give them up once Android starts reclaiming memory.
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            com.sunmusic.app.ui.constellation.StarryNight.trimMemory()
+            com.sunmusic.app.ui.constellation.SkyBackground.trimMemory()
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -139,10 +205,12 @@ class SunApplication : Application() {
             if (container.database.libraryMetaDao().getLinkedFolders().isNotEmpty()) {
                 container.libraryImporter.schedulePeriodicLinkedFolderRescan()
             }
-            val existingTracks = container.database.trackDao().getAllTracks()
-            if (existingTracks.isEmpty() && !container.settingsRepository.isDemoInitialized()) {
-                container.demoLibraryGenerator.populateDemoLibrary()
-                container.settingsRepository.markDemoInitialized(true)
+            if (!container.settingsRepository.isDemoInitialized()) {
+                val existingTracks = container.database.trackDao().getAllTracks()
+                if (existingTracks.isEmpty()) {
+                    container.demoLibraryGenerator.populateDemoLibrary()
+                    container.settingsRepository.markDemoInitialized(true)
+                }
             }
         }
         startupScope.launch {

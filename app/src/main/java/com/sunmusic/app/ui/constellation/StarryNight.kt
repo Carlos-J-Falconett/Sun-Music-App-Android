@@ -30,6 +30,16 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
 import com.sunmusic.app.ui.theme.SunColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -93,11 +103,18 @@ fun StarryNightBackground(
     modifier: Modifier = Modifier,
     reducedMotion: Boolean = false,
     scene: SkyScene = SkyScene.MILKY_WAY,
+    /** Draw the sky up behind the status bar too (the screen's content still starts below it). */
+    underStatusBar: Boolean = false,
+    /** Let the sky drift with any vertical scrolling inside [content], at this fraction of the scroll. */
+    scrollParallax: Float = 0f,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val topPad = if (underStatusBar) WindowInsets.statusBars.getTop(LocalDensity.current) else 0
     var size by remember { mutableStateOf(IntSize.Zero) }
-    val stars by produceState<StarryNight?>(null, size, scene) {
-        if (size.width > 0 && size.height > 0) value = withContext(Dispatchers.Default) { StarryNight.bake(size.width, size.height, scene) }
+    val stars by produceState<StarryNight?>(null, size, scene, topPad) {
+        if (size.width > 0 && size.height > 0) {
+            value = withContext(Dispatchers.Default) { StarryNight.bake(size.width, size.height + topPad, scene, topPad) }
+        }
     }
     val twinkle = if (reducedMotion) null else rememberInfiniteTransition(label = "twinkle").animateFloat(
         initialValue = 0f,
@@ -105,26 +122,64 @@ fun StarryNightBackground(
         animationSpec = infiniteRepeatable(tween(12_000, easing = LinearEasing), RepeatMode.Restart),
         label = "twinkle"
     )
+    // How far the content has scrolled (px), summed from what the scrollables inside report. Read only
+    // while drawing, so scrolling redraws the sky without recomposing the screen.
+    var scrolled by remember { mutableFloatStateOf(0f) }
+    val scrollWatcher = remember(scrollParallax) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (scrollParallax != 0f && consumed.y != 0f) scrolled = (scrolled - consumed.y).coerceAtLeast(0f)
+                return Offset.Zero
+            }
+        }
+    }
     Box(
         modifier
-            .clipToBounds()
             .background(Color.Black)
             .onSizeChanged { size = it }
+            .nestedScroll(scrollWatcher)
     ) {
-        Canvas(Modifier.fillMaxSize()) {
+        Canvas(
+            Modifier
+                // Reach up behind the status bar: taller than the screen's box and placed above it.
+                .layout { measurable, constraints ->
+                    val w = constraints.maxWidth
+                    val h = constraints.maxHeight
+                    val p = measurable.measure(Constraints.fixed(w, h + topPad))
+                    layout(w, h) { p.place(0, -topPad) }
+                }
+                .clipToBounds()
+        ) {
+            drawRect(Color.Black)
             val sky = stars ?: return@Canvas
-            drawImage(sky.image)
+            val tileH = sky.image.height.toFloat()
+            // The sky repeats downwards, every other copy mirrored so the seams are invisible.
+            val shift = scrolled * scrollParallax
+            val n0 = kotlin.math.floor(shift / tileH).toInt()
+            val frac = shift - n0 * tileH
             val t = twinkle?.value ?: 0f
-            sky.bright.forEach { b ->
-                val pulse = 0.5f + 0.5f * sin(2f * PI.toFloat() * (t * b.speed + b.phase))
-                val c = Offset(b.x, b.y)
-                drawCircle(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.28f * pulse), Color.Transparent), center = c, radius = b.r * 4f), b.r * 4f, c)
-                drawCircle(Color.White.copy(alpha = 0.55f + 0.45f * pulse), b.r, c)
-                if (b.spikes) {
-                    val l = b.r * 5f * pulse
-                    val sc = Color.White.copy(alpha = 0.3f * pulse)
-                    drawLine(sc, Offset(c.x - l, c.y), Offset(c.x + l, c.y), b.r * 0.3f)
-                    drawLine(sc, Offset(c.x, c.y - l), Offset(c.x, c.y + l), b.r * 0.3f)
+            for (k in 0..1) {
+                val top = -frac + k * tileH
+                if (top >= this.size.height) break
+                val flipped = Math.floorMod(n0 + k, 2) == 1
+                if (flipped) {
+                    withTransform({ scale(1f, -1f, pivot = Offset(0f, top + tileH / 2f)) }) { drawImage(sky.image, Offset(0f, top)) }
+                } else {
+                    drawImage(sky.image, Offset(0f, top))
+                }
+                sky.bright.forEach { b ->
+                    val y = top + if (flipped) tileH - b.y else b.y
+                    if (y < -b.r * 6f || y > this.size.height + b.r * 6f) return@forEach
+                    val pulse = 0.5f + 0.5f * sin(2f * PI.toFloat() * (t * b.speed + b.phase))
+                    val c = Offset(b.x, y)
+                    drawCircle(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.28f * pulse), Color.Transparent), center = c, radius = b.r * 4f), b.r * 4f, c)
+                    drawCircle(Color.White.copy(alpha = 0.55f + 0.45f * pulse), b.r, c)
+                    if (b.spikes) {
+                        val l = b.r * 5f * pulse
+                        val sc = Color.White.copy(alpha = 0.3f * pulse)
+                        drawLine(sc, Offset(c.x - l, c.y), Offset(c.x + l, c.y), b.r * 0.3f)
+                        drawLine(sc, Offset(c.x, c.y - l), Offset(c.x, c.y + l), b.r * 0.3f)
+                    }
                 }
             }
         }
@@ -136,10 +191,14 @@ internal class StarryNight(val image: ImageBitmap, val bright: List<BrightStar>)
     class BrightStar(val x: Float, val y: Float, val r: Float, val phase: Float, val speed: Float, val spikes: Boolean)
 
     companion object {
-        private val cache = java.util.concurrent.ConcurrentHashMap<Pair<IntSize, SkyScene>, StarryNight>()
+        private val cache = java.util.concurrent.ConcurrentHashMap<Triple<IntSize, SkyScene, Int>, StarryNight>()
 
-        fun bake(w: Int, h: Int, scene: SkyScene = SkyScene.MILKY_WAY): StarryNight {
-            val key = IntSize(w, h) to scene
+        /** Drops the baked skies (each is a full-screen bitmap); screens on show keep theirs until they leave. */
+        fun trimMemory() = cache.clear()
+
+        /** [topPad]: px of the image that sit behind the status bar (scene features stay clear of it). */
+        fun bake(w: Int, h: Int, scene: SkyScene = SkyScene.MILKY_WAY, topPad: Int = 0): StarryNight {
+            val key = Triple(IntSize(w, h), scene, topPad)
             cache[key]?.let { return it }
             // Keep only the latest size of each scene (rotation / folding changes the size)
             cache.keys.removeAll { it.second == scene }
@@ -190,7 +249,7 @@ internal class StarryNight(val image: ImageBitmap, val bright: List<BrightStar>)
                     // u is about a dp on a phone: the moon sits level with the screen title, above the cards
                     val moon = m * 0.04f
                     // The sky starts below the status bar, so this is just under it, beside the title
-                    val cx = wf - moon * 3.5f; val cy = 26f * u
+                    val cx = wf - moon * 3.5f; val cy = 26f * u + topPad
                     g.corona(c, cx, cy, moon)
                     g.scatter(wf * hf / (u * u) * 0.012f, 0f, 0f, wf, hf)
                     g.flush(c)

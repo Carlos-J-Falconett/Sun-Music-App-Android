@@ -55,6 +55,16 @@ import kotlin.math.ln
 private const val SKY_TO_ARTIST_TOTAL = 1750f   // star glow ends at 750 + 1000
 private const val ARTIST_TO_ALBUM_TOTAL = 2300f // orbits end at 1000 + 1300
 private const val REDUCED_TOTAL = 200f
+// Where the main motion of each flight ends; past this the clock only runs decorative tails (glow, orbits).
+private const val SKY_ZOOM_END = 1250f
+private const val ALBUM_MOTION_END = 1800f
+
+// Going in: the camera leaves at once and settles gently, so a tap visibly starts the flight.
+private val ZoomInEasing = androidx.compose.animation.core.CubicBezierEasing(0.25f, 0f, 0.1f, 1f)
+private val CoverInEasing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.15f, 1f)
+// Coming out (the clock runs backwards): steep at the end of the curve, so the zoom-out moves from the
+// first frame, and flat at the start, so it lands softly on the sky / artist.
+private val ZoomOutEasing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.85f, 0.6f)
 
 private fun window(t: Float, delay: Float, duration: Float, easing: Easing): Float =
     easing.transform(((t - delay) / duration).coerceIn(0f, 1f))
@@ -70,6 +80,7 @@ private fun logLerp(from: Float, to: Float, p: Float): Float = exp(ln(from) + (l
 @Composable
 fun ConstellationLibraryScreen(
     snapshot: LibrarySnapshot,
+    isLibraryLoaded: Boolean = true,
     sessions: List<ListenSession>,
     artworkCache: ArtworkCache,
     bottomPaddingDp: Int,
@@ -94,40 +105,13 @@ fun ConstellationLibraryScreen(
     val reduced = reducedMotionSetting || systemReduced
 
     // ---- Data ----
-    // The layout is prepared in the background as soon as the library loads (SunAppRoot warms it up), so
-    // normally it is already there on the first frame; otherwise it is computed now, off the main thread.
-    val fingerprint = remember(snapshot.artists) { SkyPreload.fingerprint(snapshot.artists) }
-    val latestPrepared by SkyPreload.ready.collectAsState()
-    val prepared = SkyPreload.peek(snapshot.artists) ?: latestPrepared
-    LaunchedEffect(fingerprint) {
-        if (SkyPreload.peek(snapshot.artists) == null) SkyPreload.prepare(context, snapshot.artists, artworkCache)
-    }
-    // Albums, artists and plays are read live from the library (cheap), never from the cached layout.
-    val data: SkyData? = remember(prepared, snapshot.artists, sessions) {
-        val layout = prepared?.layout ?: return@remember null
-        val artists = SkyPreload.visibleArtists(snapshot.artists)
-        val albumsByKey = artists.flatMap { it.albums }.associateBy { it.key }
-        val albumByTrack = HashMap<String, String>()
-        artists.forEach { a -> a.albums.forEach { al -> al.tracks.forEach { albumByTrack[it.id] = al.key } } }
-        val albumPlays = HashMap<String, Int>()
-        sessions.forEach { s ->
-            if (s.qualifiedPlay) albumByTrack[s.trackId]?.let { albumPlays[it] = (albumPlays[it] ?: 0) + 1 }
-        }
-        SkyData(
-            layout = layout,
-            albumsByKey = albumsByKey,
-            artistsById = artists.associateBy { SkyData.artistId(it.name) },
-            albumPlays = albumPlays,
-            artistPlays = artists.associate { a -> SkyData.artistId(a.name) to a.albums.sumOf { albumPlays[it.key] ?: 0 } },
-            now = System.currentTimeMillis()
-        )
-    }
-    val sky = data
-    if (sky == null) {
+    // Never flash "The sky is empty" before Room has delivered the first library snapshot.
+    if (!isLibraryLoaded) {
         Box(Modifier.fillMaxSize().background(SpaceTheme.space))
         return
     }
-    if (sky.layout.constellations.isEmpty()) {
+    val visibleArtists = remember(snapshot.artists) { SkyPreload.visibleArtists(snapshot.artists) }
+    if (visibleArtists.isEmpty()) {
         Box(Modifier.fillMaxSize().background(SpaceTheme.space), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("The sky is empty", style = SpaceTheme.screenTitle)
@@ -139,6 +123,38 @@ fun ConstellationLibraryScreen(
                 )
             }
         }
+        return
+    }
+    // The layout is prepared in the background as soon as the library loads (SunApplication warms it up),
+    // so normally it is already there on the first frame; otherwise it is computed now, off the main thread.
+    val fingerprint = remember(snapshot.artists) { SkyPreload.fingerprint(snapshot.artists) }
+    val latestPrepared by SkyPreload.ready.collectAsState()
+    val prepared = SkyPreload.peek(snapshot.artists) ?: latestPrepared?.takeIf { it.layout.constellations.isNotEmpty() }
+    LaunchedEffect(fingerprint) {
+        if (SkyPreload.peek(snapshot.artists) == null) SkyPreload.prepare(context, snapshot.artists, artworkCache)
+    }
+    // Albums, artists and plays are read live from the library (cheap), never from the cached layout.
+    val data: SkyData? = remember(prepared, visibleArtists, sessions) {
+        val layout = prepared?.layout ?: return@remember null
+        val albumsByKey = visibleArtists.flatMap { it.albums }.associateBy { it.key }
+        val albumByTrack = HashMap<String, String>()
+        visibleArtists.forEach { a -> a.albums.forEach { al -> al.tracks.forEach { albumByTrack[it.id] = al.key } } }
+        val albumPlays = HashMap<String, Int>()
+        sessions.forEach { s ->
+            if (s.qualifiedPlay) albumByTrack[s.trackId]?.let { albumPlays[it] = (albumPlays[it] ?: 0) + 1 }
+        }
+        SkyData(
+            layout = layout,
+            albumsByKey = albumsByKey,
+            artistsById = visibleArtists.associateBy { SkyData.artistId(it.name) },
+            albumPlays = albumPlays,
+            artistPlays = visibleArtists.associate { a -> SkyData.artistId(a.name) to a.albums.sumOf { albumPlays[it.key] ?: 0 } },
+            now = System.currentTimeMillis()
+        )
+    }
+    val sky = data
+    if (sky == null) {
+        Box(Modifier.fillMaxSize().background(SpaceTheme.space))
         return
     }
 
@@ -162,6 +178,22 @@ fun ConstellationLibraryScreen(
     val skyStillVisible by remember { derivedStateOf { skyT.value < SKY_TO_ARTIST_TOTAL } }
     val albumFullyOpen by remember { derivedStateOf { albumT.value >= ARTIST_TO_ALBUM_TOTAL } }
     val scope = rememberCoroutineScope()
+    // True while flying back out; picks the easing that starts moving immediately in reverse.
+    var outbound by remember { mutableStateOf(false) }
+    var flightJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    /** Runs one flight; a newer flight (e.g. back pressed mid-zoom) cancels it and carries on from where it is. */
+    fun launchFlight(block: suspend () -> Unit) {
+        flightJob?.cancel()
+        busy = true
+        val holder = arrayOfNulls<kotlinx.coroutines.Job>(1)
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try { block() } finally { if (flightJob === holder[0]) busy = false }
+        }
+        holder[0] = job
+        flightJob = job
+        job.start()
+    }
 
     LaunchedEffect(sky) {
         if (camera.cx.isNaN()) {
@@ -193,18 +225,54 @@ fun ConstellationLibraryScreen(
     // zoomed into covers there is no star to grow from, so the glow starts that much weaker.
     var glowStart by remember { mutableFloatStateOf(1f) }
 
+    /**
+     * Turning around mid-flight swaps the zoom-in curve for the zoom-out one; move the clock to the spot on the
+     * new curve that shows the same picture, so nothing jumps.
+     */
+    suspend fun turnAround(clock: Animatable<Float, *>, span: Float, inEasing: Easing) {
+        if (outbound) return
+        outbound = true
+        val v = clock.value
+        if (v <= 0f || v >= span) return
+        val target = inEasing.transform(v / span)
+        var lo = 0f; var hi = 1f
+        repeat(24) { val mid = (lo + hi) / 2f; if (ZoomOutEasing.transform(mid) < target) lo = mid else hi = mid }
+        clock.snapTo((lo + hi) / 2f * span)
+    }
+
+    /** Album in at an even pace; back works once the sun and orbits are in place, while the orbits settle. */
+    suspend fun animateAlbumIn() {
+        if (reduced) { albumT.animateTo(ARTIST_TO_ALBUM_TOTAL, tween(200, easing = LinearEasing)); return }
+        albumT.animateTo(ALBUM_MOTION_END, tween(ALBUM_MOTION_END.toInt(), easing = LinearEasing))
+        busy = false
+        albumT.animateTo(ARTIST_TO_ALBUM_TOTAL, tween((ARTIST_TO_ALBUM_TOTAL - ALBUM_MOTION_END).toInt(), easing = LinearEasing))
+    }
+
+    /** Album out: fast past the orbit tail (nothing visible happens there), then the fold and flight back. */
+    suspend fun reverseAlbumClock() {
+        turnAround(albumT, 1150f, CoverInEasing)
+        if (reduced) { albumT.animateTo(0f, tween(200, easing = LinearEasing)); return }
+        if (albumT.value > ALBUM_MOTION_END) albumT.animateTo(ALBUM_MOTION_END, tween(110, easing = LinearEasing))
+        albumT.animateTo(0f, tween((1100 * albumT.value / ALBUM_MOTION_END).toInt().coerceAtLeast(1), easing = LinearEasing))
+    }
+
     fun openArtist(c: SkyConstellation) {
         if (busy || artistId != null) return
         camera.stop()
         glowStart = 1f - skyCoverAlpha(camera.s)
-        busy = true
+        outbound = false
         artistId = c.artistId
         albumIndex = -1
-        scope.launch {
+        launchFlight {
             skyT.snapTo(0f)
-            val ms = if (reduced) 200 else SKY_TO_ARTIST_TOTAL.toInt()
-            skyT.animateTo(SKY_TO_ARTIST_TOTAL, tween(ms, easing = LinearEasing))
-            busy = false
+            if (reduced) {
+                skyT.animateTo(SKY_TO_ARTIST_TOTAL, tween(200, easing = LinearEasing))
+            } else {
+                // Same speed throughout; back works as soon as the zoom has landed, while the glow finishes.
+                skyT.animateTo(SKY_ZOOM_END, tween(SKY_ZOOM_END.toInt(), easing = LinearEasing))
+                busy = false
+                skyT.animateTo(SKY_TO_ARTIST_TOTAL, tween((SKY_TO_ARTIST_TOTAL - SKY_ZOOM_END).toInt(), easing = LinearEasing))
+            }
         }
     }
 
@@ -215,24 +283,21 @@ fun ConstellationLibraryScreen(
     fun openAlbumFromSky(c: SkyConstellation, index: Int) {
         if (busy || artistId != null) return
         camera.stop()
-        busy = true
+        outbound = false
         direct = true
         artistId = c.artistId
         albumIndex = index
         ui.hiddenAlbumKey = c.albums[index].key
-        scope.launch {
+        launchFlight {
             skyT.snapTo(0f)
             albumT.snapTo(0f)
-            val ms = if (reduced) 200 else ARTIST_TO_ALBUM_TOTAL.toInt()
-            albumT.animateTo(ARTIST_TO_ALBUM_TOTAL, tween(ms, easing = LinearEasing))
-            busy = false
+            animateAlbumIn()
         }
     }
 
     /** Back from an album opened straight from the sky: the same flight in reverse, back to the sky. */
     suspend fun reverseDirectToSky() {
-        val ms = if (reduced) 200 else 1350
-        albumT.animateTo(0f, tween(ms, easing = LinearEasing))
+        reverseAlbumClock()
         albumIndex = -1
         artistId = null
         direct = false
@@ -240,14 +305,17 @@ fun ConstellationLibraryScreen(
     }
 
     suspend fun reverseToSky() {
-        val ms = if (reduced) 200 else 1300
-        skyT.animateTo(0f, tween(ms, easing = LinearEasing))
+        turnAround(skyT, SKY_ZOOM_END, ZoomInEasing)
+        if (reduced) skyT.animateTo(0f, tween(200, easing = LinearEasing)) else {
+            // Skip the glow tail quickly so the zoom-out itself starts right away.
+            if (skyT.value > SKY_ZOOM_END) skyT.animateTo(SKY_ZOOM_END, tween(110, easing = LinearEasing))
+            skyT.animateTo(0f, tween((1050 * skyT.value / SKY_ZOOM_END).toInt().coerceAtLeast(1), easing = LinearEasing))
+        }
         artistId = null
     }
 
     suspend fun reverseToArtist() {
-        val ms = if (reduced) 200 else 1350
-        albumT.animateTo(0f, tween(ms, easing = LinearEasing))
+        reverseAlbumClock()
         albumIndex = -1
     }
 
@@ -262,33 +330,29 @@ fun ConstellationLibraryScreen(
 
     fun openAlbum(i: Int) {
         if (busy) return
-        busy = true
+        outbound = false
         albumIndex = i
-        scope.launch {
+        launchFlight {
             albumT.snapTo(0f)
-            val ms = if (reduced) 200 else ARTIST_TO_ALBUM_TOTAL.toInt()
-            albumT.animateTo(ARTIST_TO_ALBUM_TOTAL, tween(ms, easing = LinearEasing))
-            busy = false
+            animateAlbumIn()
         }
     }
 
+    /** Back always answers at once, even mid-flight: the current flight turns around from where it is. */
     fun back() {
-        if (busy) return
-        busy = true
-        scope.launch {
+        if (artistId == null) return
+        launchFlight {
             when {
                 direct -> reverseDirectToSky()
                 albumIndex >= 0 -> reverseToArtist()
                 artistId != null -> reverseToSky()
             }
-            busy = false
         }
     }
 
     fun toSky() {
-        if (busy) return
-        busy = true
-        scope.launch {
+        if (artistId == null) return
+        launchFlight {
             if (direct) {
                 reverseDirectToSky()
             } else if (albumIndex >= 0) {
@@ -296,21 +360,17 @@ fun ConstellationLibraryScreen(
                 delay(250)
             }
             if (artistId != null) reverseToSky()
-            busy = false
         }
     }
 
     // Hiding an artist: confirm, fly back to the sky, then hide (the constellation disappears from it).
     var confirmHide by remember { mutableStateOf<String?>(null) }
     fun hideArtist(name: String) {
-        if (busy) return
-        busy = true
-        scope.launch {
+        launchFlight {
             if (direct) reverseDirectToSky() else {
                 if (albumIndex >= 0) reverseToArtist()
                 if (artistId != null) reverseToSky()
             }
-            busy = false
             onHideArtist(name)
         }
     }
@@ -339,11 +399,8 @@ fun ConstellationLibraryScreen(
     }
 
     fun toArtist() {
-        if (busy) return
-        busy = true
-        scope.launch {
+        launchFlight {
             if (direct) directToArtist() else reverseToArtist()
-            busy = false
         }
     }
 
@@ -399,7 +456,7 @@ fun ConstellationLibraryScreen(
 
         fun tSky() = if (reduced) skyT.value / SKY_TO_ARTIST_TOTAL * REDUCED_TOTAL else skyT.value
         fun tAlbum() = if (reduced) albumT.value / ARTIST_TO_ALBUM_TOTAL * REDUCED_TOTAL else albumT.value
-        fun zoomP(): Float = if (reduced) 0f else window(skyT.value, 0f, 1250f, SpaceTheme.levelZoomEasing)
+        fun zoomP(): Float = if (reduced) 0f else window(skyT.value, 0f, SKY_ZOOM_END, if (outbound) ZoomOutEasing else ZoomInEasing)
 
         // Screen position and size of the tapped cover in the sky (direct album flight).
         fun coverStart(): Pair<Offset, Float>? {
@@ -408,7 +465,8 @@ fun ConstellationLibraryScreen(
             val d = skyCoverDiameter(c.albums[albumIndex].trackCount) * (0.6f + 0.4f * skyCoverAlpha(camera.s)) * camera.pxPerUnit
             return camera.toScreen(st.x, st.y) to d
         }
-        fun directP(): Float = if (reduced) 0f else window(albumT.value, 0f, 1150f, SpaceTheme.coverToSunEasing)
+        fun coverP(): Float = window(albumT.value, 0f, 1150f, if (outbound) ZoomOutEasing else CoverInEasing)
+        fun directP(): Float = if (reduced) 0f else coverP()
 
         // ---- Sky ----
         val showSky = if (direct) !albumFullyOpen else (skyStillVisible || artistId == null)
@@ -449,9 +507,9 @@ fun ConstellationLibraryScreen(
                 geometryAlpha = {
                     when {
                         direct && reduced -> 1f - tAlbum() / REDUCED_TOTAL
-                        direct -> 1f - window(albumT.value, 0f, 700f, SpaceTheme.ease)
+                        direct -> 1f - window(albumT.value, 200f, 650f, SpaceTheme.ease)
                         reduced -> 1f - tSky() / REDUCED_TOTAL
-                        else -> 1f - window(skyT.value, 0f, 700f, SpaceTheme.ease)
+                        else -> 1f - window(skyT.value, 300f, 650f, SpaceTheme.ease)
                     }
                 },
                 chromeAlpha = {
@@ -537,7 +595,7 @@ fun ConstellationLibraryScreen(
                     if (albumIndex < 0 || reduced) CoverFlight.NONE else {
                         CoverFlight(
                             selectedIndex = albumIndex,
-                            coverP = window(albumT.value, 0f, 1150f, SpaceTheme.coverToSunEasing),
+                            coverP = coverP(),
                             othersAlpha = 1f - window(albumT.value, 0f, 600f, SpaceTheme.ease),
                             linesAlpha = 1f - window(albumT.value, 0f, 350f, SpaceTheme.ease),
                             sunCenter = Offset(albumGeo.sunX, albumGeo.sunY),

@@ -39,6 +39,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -80,6 +81,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -92,6 +95,11 @@ import androidx.compose.ui.unit.sp
 import com.sunmusic.app.core.model.AlbumGroup
 import com.sunmusic.app.core.model.ArtistSummary
 import com.sunmusic.app.ui.components.HeaderTabPillSlot
+import com.sunmusic.app.ui.components.SunRootHeaderGap
+import com.sunmusic.app.ui.components.SunRootHeaderHeight
+import com.sunmusic.app.ui.components.SunRootHeaderHorizontalPadding
+import com.sunmusic.app.ui.components.SunRootHeaderTitleWidth
+import com.sunmusic.app.ui.components.SunRootHeaderTopPadding
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.max
@@ -199,6 +207,9 @@ internal fun ConstellationSky(
     val glideMs = if (reducedMotion) 150 else SpaceConstants.GLIDE_MS
     val background = rememberSkyBackground(data.layout.worldWidth, data.layout.worldHeight)
     var quickMenu by remember { mutableStateOf<Pair<AlbumGroup, Offset>?>(null) }
+    // Screen bounds of the name tags on show. Tags don't take touches themselves, so a drag or pinch that
+    // starts on a name still moves the sky; a plain tap is matched against these bounds instead.
+    val tagBounds = remember { HashMap<String, Rect>() }
     val openArtist by rememberUpdatedState(onOpenArtist)
     val openAlbum by rememberUpdatedState(onOpenAlbumFromSky)
     // Covers for the constellations in view once you zoom in close enough to see them.
@@ -237,6 +248,9 @@ internal fun ConstellationSky(
         }
 
         fun openAt(screen: Offset): Boolean {
+            tagBounds.entries.firstOrNull { it.value.contains(screen) }?.let { (id, _) ->
+                data.constellationById[id]?.let { openArtist(it); return true }
+            }
             val w = camera.toWorld(screen)
             // Zoomed in: covers are albums you can open directly.
             if (skyCoverAlpha(camera.s) >= 0.5f) {
@@ -273,13 +287,19 @@ internal fun ConstellationSky(
                 .minByOrNull { (_, st) -> kotlin.math.hypot(st.x - w.x, st.y - w.y) }
         }
 
+        // The gesture detectors outlive data refreshes (a song ending updates play counts); they call the
+        // latest hit-tests through these so a drag in progress is never cut off.
+        val openAtLatest by rememberUpdatedState<(Offset) -> Boolean> { openAt(it) }
+        val starAtLatest by rememberUpdatedState<(Offset) -> Pair<SkyConstellation, SkyStar>?> { starAt(it) }
+        val dataLatest by rememberUpdatedState(data)
+
         // ---- Geometry: one canvas for the whole sky ----
         Box(
             Modifier
                 .fillMaxSize()
                 .then(geometryModifier)
                 .graphicsLayer { alpha = geometryAlpha() }
-                .pointerInput(interactive, data) {
+                .pointerInput(interactive) {
                     if (!interactive) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -314,10 +334,10 @@ internal fun ConstellationSky(
                         }
                     }
                 }
-                .pointerInput(interactive, data) {
+                .pointerInput(interactive, reducedMotion) {
                     if (!interactive) return@pointerInput
                     detectTapGestures(
-                        onTap = { openAt(it) },
+                        onTap = { openAtLatest(it) },
                         onDoubleTap = { p ->
                             val w = camera.toWorld(p)
                             val ns = (camera.s * 1.6f).coerceAtMost(SpaceConstants.SCALE_MAX)
@@ -328,8 +348,8 @@ internal fun ConstellationSky(
                             camera.launchGlide(scope, ncx, ncy, ns, if (reducedMotion) 150 else 400)
                         },
                         onLongPress = { p ->
-                            starAt(p)?.let { (c, st) ->
-                                data.album(c, st.albumIndex)?.let { album ->
+                            starAtLatest(p)?.let { (c, st) ->
+                                dataLatest.album(c, st.albumIndex)?.let { album ->
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     quickMenu = album to p
                                 }
@@ -343,7 +363,7 @@ internal fun ConstellationSky(
 
         // ---- Chrome: name tags, header, rail, minimap ----
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = chromeAlpha() }) {
-            NameTags(data, albumColors, camera, ui, bottomPaddingDp, headerDp, interactive, onOpenArtist)
+            NameTags(data, albumColors, camera, ui, bottomPaddingDp, headerDp, interactive, tagBounds, onOpenArtist)
 
             SkyHeader(
                 data = data,
@@ -689,6 +709,7 @@ private fun NameTags(
     bottomPaddingDp: Int,
     headerDp: Float,
     interactive: Boolean,
+    tagBounds: MutableMap<String, Rect>,
     onOpenArtist: (SkyConstellation) -> Unit
 ) {
     val measurer = rememberTextMeasurer()
@@ -758,6 +779,7 @@ private fun NameTags(
     placedTags.forEach { (id, alt) ->
         val c = data.constellationById[id] ?: return@forEach
         androidx.compose.runtime.key(id) {
+            DisposableEffect(id) { onDispose { tagBounds.remove(id) } }
             val highlighted = ui.outlineArtistId == id || ui.matches.any { it.artistId == id } && ui.query.isNotBlank()
             val dotColor = AlbumColors(albumColors[data.newestAlbumKey(c)] ?: SpaceTheme.textLabel).star
             val artist = data.artistsById[id]
@@ -767,19 +789,18 @@ private fun NameTags(
                         val p = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
                         layout(p.width, p.height) {
                             val pos = if (alt) camera.toScreen(c.altAnchorX, c.altAnchorY) else camera.toScreen(c.anchorX, c.anchorY)
-                            p.place((pos.x - p.width / 2f).toInt(), (pos.y - p.height / 2f).toInt())
+                            val x = (pos.x - p.width / 2f).toInt()
+                            val y = (pos.y - p.height / 2f).toInt()
+                            tagBounds[id] = Rect(x.toFloat(), y.toFloat(), (x + p.width).toFloat(), (y + p.height).toFloat())
+                            p.place(x, y)
                         }
                     }
+                    // No pointer handler here on purpose: touches fall through to the sky (see tagBounds).
                     .semantics {
                         contentDescription = "${c.name}, constellation, ${c.albums.size} albums, ${data.artistPlays[id] ?: 0} plays"
+                        role = Role.Button
+                        if (interactive) onClick(label = "Open") { onOpenArtist(c); true }
                     }
-                    .clickable(
-                        enabled = interactive,
-                        interactionSource = null,
-                        indication = null,
-                        role = Role.Button,
-                        onClickLabel = "Open"
-                    ) { onOpenArtist(c) }
                     .padding(vertical = 9.dp)
             ) {
                 Row(
@@ -828,6 +849,8 @@ private fun SkyHeader(
     onOpenArtist: (SkyConstellation) -> Unit
 ) {
     val focus = remember { FocusRequester() }
+    val hPad = if (isWide) SunRootHeaderHorizontalPadding else 16.dp
+    val topPad = if (isWide) SunRootHeaderTopPadding else 20.dp
     Column(Modifier.fillMaxWidth()) {
         Column(
             Modifier
@@ -841,11 +864,40 @@ private fun SkyHeader(
                 )
                 // The header owns its area: taps here never reach stars hidden under it.
                 .pointerInput(Unit) { detectTapGestures { } }
-                .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 28.dp)
+                .padding(start = hPad, end = hPad, top = topPad, bottom = 28.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = if (isWide) Modifier.fillMaxWidth().height(SunRootHeaderHeight) else Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (isWide) Arrangement.spacedBy(SunRootHeaderGap) else Arrangement.Start
+            ) {
                 if (ui.searchOpen && !isWide) {
                     SearchField(ui.query, onSearchChange, onCloseSearch, focus, Modifier.weight(1f))
+                } else if (isWide) {
+                    Column(Modifier.width(SunRootHeaderTitleWidth)) {
+                        Text("Library", style = SpaceTheme.screenTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "${data.layout.constellations.size} artists · A to Z across the sky",
+                            style = SpaceTheme.meta,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    HeaderTabPillSlot()
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
+                    ) {
+                        ShuffleAllButton(onShuffleAll)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .widthIn(max = 290.dp)
+                        ) {
+                            SearchField(ui.query, onSearchChange, { onSearchChange("") }, focus, Modifier.fillMaxWidth())
+                        }
+                    }
                 } else {
                     Column(Modifier.weight(1f)) {
                         Text("Library", style = SpaceTheme.screenTitle)
@@ -856,25 +908,18 @@ private fun SkyHeader(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (isWide) {
-                        HeaderTabPillSlot(Modifier.padding(horizontal = 12.dp))
-                        ShuffleAllButton(onShuffleAll)
-                        Spacer(Modifier.width(10.dp))
-                        SearchField(ui.query, onSearchChange, { onSearchChange("") }, focus, Modifier.widthIn(max = 290.dp))
-                    } else {
-                        ShuffleAllButton(onShuffleAll)
-                        Spacer(Modifier.width(10.dp))
-                        Box(
-                            Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(SpaceTheme.surfaceRaised)
-                                .border(1.dp, SpaceTheme.border, CircleShape)
-                                .clickable(onClickLabel = "Search artists") { ui.searchOpen = true },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Rounded.Search, contentDescription = "Search", tint = SpaceTheme.textBody, modifier = Modifier.size(22.dp))
-                        }
+                    ShuffleAllButton(onShuffleAll)
+                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(SpaceTheme.surfaceRaised)
+                            .border(1.dp, SpaceTheme.border, CircleShape)
+                            .clickable(onClickLabel = "Search artists") { ui.searchOpen = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = "Search", tint = SpaceTheme.textBody, modifier = Modifier.size(22.dp))
                     }
                 }
             }
@@ -884,7 +929,7 @@ private fun SkyHeader(
                 ui = ui,
                 data = data,
                 modifier = Modifier
-                    .padding(horizontal = 16.dp)
+                    .padding(horizontal = hPad)
                     .then(if (isWide) Modifier.widthIn(max = 340.dp).align(Alignment.End) else Modifier.fillMaxWidth()),
                 onPick = { c ->
                     if (ui.outlineArtistId == c.artistId && ui.query == c.name) onOpenArtist(c) else onPickSuggestion(c)

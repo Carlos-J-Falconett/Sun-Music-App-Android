@@ -5,6 +5,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -22,6 +24,7 @@ import com.sunmusic.app.core.stats.YearlyRecap
 import com.sunmusic.app.core.stats.YearlyRecapJsonCodec
 import com.sunmusic.app.ui.navigation.SunAppRoot
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
@@ -257,9 +260,36 @@ class MainActivity : ComponentActivity() {
 
         val container = (application as SunApplication).container
 
+        // Hold the system splash screen briefly until Compose has actually composed the populated
+        // initial library / constellations (with a 700ms safety cap) so the very first drawn frame
+        // already shows the constellations with zero empty flash.
+        val contentView = findViewById<View>(android.R.id.content)
+        var firstReadyFrameComposed = false
+        var startupTimedOut = false
+        if (!container.isStartupReadyNow()) {
+            val preDrawListener = object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    if (firstReadyFrameComposed || startupTimedOut) {
+                        contentView.viewTreeObserver.removeOnPreDrawListener(this)
+                        return true
+                    }
+                    return false
+                }
+            }
+            contentView.viewTreeObserver.addOnPreDrawListener(preDrawListener)
+            lifecycleScope.launch {
+                delay(700L)
+                if (!firstReadyFrameComposed) {
+                    startupTimedOut = true
+                    contentView.invalidate()
+                }
+            }
+        }
+
         setContent {
             SunAppRoot(
                 container = container,
+                onStartupContentComposed = { firstReadyFrameComposed = true },
                 onLaunchImportFiles = { openFilesLauncher.launch(arrayOf("audio/*")) },
                 onLaunchImportFolder = { importFolderLauncher.launch(null) },
                 onLaunchLinkFolder = { linkFolderLauncher.launch(null) },

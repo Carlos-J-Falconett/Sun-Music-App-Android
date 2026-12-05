@@ -7,9 +7,11 @@ import com.sunmusic.app.core.files.ArtworkCache
 import com.sunmusic.app.core.model.AlbumGroup
 import com.sunmusic.app.core.model.ArtistSummary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -59,12 +61,31 @@ internal object SkyPreload {
         return if (p.fingerprint == fingerprint(artists)) p else null
     }
 
+    suspend fun loadSavedColors(context: Context) {
+        if (colorsLoaded) return
+        withContext(Dispatchers.IO) {
+            if (colorsLoaded) return@withContext
+            runCatching {
+                val f = colorsFile(context)
+                if (f.exists()) {
+                    val o = JSONObject(f.readText())
+                    o.keys().forEach { k -> colorByArtwork[k] = o.getInt(k) }
+                }
+            }
+            colorsLoaded = true
+            _colorsVersion.value++
+        }
+    }
+
     suspend fun prepare(context: Context, artists: List<ArtistSummary>, artworkCache: ArtworkCache): SkyPrepared {
+        val list = visibleArtists(artists)
+        val fp = fingerprint(artists)
+        if (list.isEmpty()) {
+            return SkyPrepared(fp, SkyLayout.EMPTY)
+        }
         val result = withContext(Dispatchers.Default) {
-            val fp = fingerprint(artists)
             mutex.withLock {
                 prepared?.takeIf { it.fingerprint == fp }?.let { return@withLock it }
-                val list = visibleArtists(artists)
                 val layout = SkyLayoutEngine.compute(
                     list.map { a ->
                         SkyArtistInput(
@@ -78,9 +99,11 @@ internal object SkyPreload {
             }
         }
         _ready.value = result
-        // Background next (the sky draws without it for the few frames it takes), then colours.
-        withContext(Dispatchers.Default) { SkyBackground.bake(result.layout.worldWidth, result.layout.worldHeight) }
-        warmColors(context, visibleArtists(artists).flatMap { it.albums }, artworkCache)
+        // Bake the background and warm any unsampled album colors in parallel so neither blocks the other.
+        coroutineScope {
+            launch(Dispatchers.Default) { SkyBackground.bake(result.layout.worldWidth, result.layout.worldHeight) }
+            launch { warmColors(context, list.flatMap { it.albums }, artworkCache) }
+        }
         return result
     }
 
@@ -88,35 +111,35 @@ internal object SkyPreload {
 
     private fun colorsFile(context: Context) = File(context.applicationContext.filesDir, "sky_album_colors.json")
 
-    private suspend fun warmColors(context: Context, albums: Collection<AlbumGroup>, artworkCache: ArtworkCache) = withContext(Dispatchers.IO) {
-        if (!colorsLoaded) {
-            runCatching {
-                val f = colorsFile(context)
-                if (f.exists()) {
-                    val o = JSONObject(f.readText())
-                    o.keys().forEach { k -> colorByArtwork[k] = o.getInt(k) }
+    // One sampler at a time: the sky is prepared from several places at startup, and parallel runs would
+    // sample the same covers twice and write the colour file over each other.
+    private val colorsMutex = Mutex()
+
+    private suspend fun warmColors(context: Context, albums: Collection<AlbumGroup>, artworkCache: ArtworkCache) {
+        loadSavedColors(context)
+        colorsMutex.withLock { withContext(Dispatchers.IO) {
+            var added = 0
+            albums.forEach { album ->
+                val key = album.artworkKey ?: return@forEach
+                if (colorByArtwork.containsKey(key)) return@forEach
+                val bytes = runCatching { artworkCache.loadArtworkBytes(key) }.getOrNull() ?: return@forEach
+                val color = sampleThumbnailColor(bytes) ?: return@forEach
+                colorByArtwork[key] = liftToMinimumLuminance(color).toArgbInt()
+                if (++added % 12 == 0) _colorsVersion.value++
+            }
+            if (added > 0) {
+                _colorsVersion.value++
+                runCatching {
+                    val o = JSONObject()
+                    colorByArtwork.forEach { (k, v) -> o.put(k, v) }
+                    // Write then rename, so a kill mid-write can't leave a half file that loses every colour.
+                    val f = colorsFile(context)
+                    val tmp = File(f.parentFile, f.name + ".tmp")
+                    tmp.writeText(o.toString())
+                    if (!tmp.renameTo(f)) { f.writeText(o.toString()); tmp.delete() }
                 }
             }
-            colorsLoaded = true
-            _colorsVersion.value++
-        }
-        var added = 0
-        albums.forEach { album ->
-            val key = album.artworkKey ?: return@forEach
-            if (colorByArtwork.containsKey(key)) return@forEach
-            val bytes = runCatching { artworkCache.loadArtworkBytes(key) }.getOrNull() ?: return@forEach
-            val color = sampleThumbnailColor(bytes) ?: return@forEach
-            colorByArtwork[key] = liftToMinimumLuminance(color).toArgbInt()
-            if (++added % 12 == 0) _colorsVersion.value++
-        }
-        if (added > 0) {
-            _colorsVersion.value++
-            runCatching {
-                val o = JSONObject()
-                colorByArtwork.forEach { (k, v) -> o.put(k, v) }
-                colorsFile(context).writeText(o.toString())
-            }
-        }
+        } }
     }
 
     private fun Color.toArgbInt(): Int =
