@@ -10,18 +10,9 @@ import com.sunmusic.app.core.model.LyricsDocument
 import com.sunmusic.app.core.model.Track
 import com.sunmusic.app.core.model.TrackSource
 import com.sunmusic.app.core.sync.MediaServerRepository
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.io.BufferedInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -289,13 +280,12 @@ class LyricsRepository(
 ) {
     companion object {
         const val SOURCE_MEDIA_SERVER = "Lyrics from your media server"
+        const val SOURCE_LRCLIB = "LRCLIB"
         private const val SOURCE_LOCAL_LRC = "Local .lrc"
         private const val SOURCE_EMBEDDED = "Embedded audio tags"
-        private const val SOURCE_LRCLIB = "LRCLIB"
         private const val SOURCE_DEMO = "Demo matched lyrics"
         private const val DEMO_CONTENT_HASH = "demo-word-v2"
 
-        private const val MAX_LRCLIB_BYTES = 2 * 1024 * 1024 // 2 MB cap
         private const val NEGATIVE_CACHE_TTL_MS = 10L * 60L * 1000L // 10 minutes
         private const val MAX_NEGATIVE_CACHE_ENTRIES = 2_000
     }
@@ -304,14 +294,83 @@ class LyricsRepository(
 
     private fun cacheKeyFor(track: Track): String = track.songId?.takeIf { it.isNotBlank() } ?: track.id
 
+    /**
+     * Loads raw lyrics text strictly from already-available local or media-server sources
+     * (Room cache -> local sidecar `.lrc` -> embedded audio tags -> media server), without making
+     * an online LRCLIB call. Used by [com.sunmusic.app.core.metadata.MetadataEnrichmentEngine]
+     * so offline local files with embedded/sidecar lyrics get instant, high-accuracy language ID.
+     */
+    suspend fun loadLocalOrServerRawLyrics(track: Track): String? = withContext(Dispatchers.IO) {
+        val keys = listOfNotNull(
+            track.songId?.takeIf { it.isNotBlank() },
+            track.id
+        ).distinct()
+        for (k in keys) {
+            val cached = metaDao.getCachedLyrics(k)
+            if (cached != null) {
+                if (cached.sourceName == SOURCE_LRCLIB) {
+                    metaDao.deleteCachedLyrics(k)
+                    continue
+                }
+                if (cached.rawContent.isNotBlank()) return@withContext cached.rawContent
+            }
+        }
+
+        val cacheKey = cacheKeyFor(track)
+
+        if (track.source == TrackSource.LOCAL_IMPORT && track.relativePath.isNotBlank()) {
+            val lrcFile = resolveSafeSidecarLrcFile(track.relativePath)
+            if (lrcFile != null && lrcFile.exists() && lrcFile.isFile && lrcFile.length() < 512_000L) {
+                val raw = runCatching { lrcFile.readText() }.getOrNull()
+                if (!raw.isNullOrBlank()) {
+                    val parsed = EnhancedLrcParser.parse(raw)
+                    if (parsed.lines.isNotEmpty()) {
+                        val localHash = "local:${lrcFile.lastModified()}:${lrcFile.length()}"
+                        cacheLyrics(cacheKey, SOURCE_LOCAL_LRC, parsed.isSynchronized, raw, localHash)
+                        return@withContext raw
+                    }
+                }
+            }
+        }
+
+        val embeddedRaw = extractEmbeddedLyrics(track)
+        if (!embeddedRaw.isNullOrBlank()) {
+            val parsed = EnhancedLrcParser.parse(embeddedRaw)
+            if (parsed.lines.isNotEmpty()) {
+                val embeddedHash = "embedded:${shortSha256(embeddedRaw)}"
+                cacheLyrics(cacheKey, SOURCE_EMBEDDED, parsed.isSynchronized, embeddedRaw, embeddedHash)
+                return@withContext embeddedRaw
+            }
+        }
+
+        if (track.source == TrackSource.MEDIA_SERVER && mediaServerRepository != null) {
+            val serverRaw = runCatching { mediaServerRepository.fetchServerLyrics(track) }.getOrNull()
+            if (!serverRaw.isNullOrBlank()) {
+                val parsed = EnhancedLrcParser.parse(serverRaw)
+                if (parsed.lines.isNotEmpty()) {
+                    cacheLyrics(cacheKey, SOURCE_MEDIA_SERVER, parsed.isSynchronized, serverRaw, track.lyricsHash)
+                    return@withContext serverRaw
+                }
+            }
+        }
+
+        null
+    }
+
     private fun negativeCacheKeyFor(key: String, track: Track): String = "$key|${track.lyricsHash.orEmpty()}"
 
     suspend fun loadLyrics(track: Track): LyricsDocument? = withContext(Dispatchers.IO) {
         val key = cacheKeyFor(track)
         val negKey = negativeCacheKeyFor(key, track)
 
-        // 1. Check Room cache keyed by song_id
-        val cached = metaDao.getCachedLyrics(key)
+        // 1. Check Room cache keyed by song_id (never serve legacy online LRCLIB entries)
+        val rawCached = metaDao.getCachedLyrics(key)
+        val cached = if (rawCached?.sourceName == SOURCE_LRCLIB) {
+            metaDao.deleteCachedLyrics(key)
+            null
+        } else {
+            rawCached
+        }
         var fallbackCached: LyricsCacheEntity? = null
         if (cached != null) {
             val serverExpectsUpgrade = track.source == TrackSource.MEDIA_SERVER &&
@@ -427,28 +486,6 @@ class LyricsRepository(
             }
         }
 
-        // 3.5. Online LRCLIB fallback for local or server tracks lacking local/server lyrics
-        if (track.source != TrackSource.DEMO && track.title.isNotBlank() && track.artist.isNotBlank()) {
-            val onlineRaw = fetchLrclibLyrics(track)
-            if (!onlineRaw.isNullOrBlank()) {
-                val parsed = EnhancedLrcParser.parse(onlineRaw)
-                if (parsed.lines.isNotEmpty()) {
-                    val lrclibHash = "lrclib:${shortSha256(onlineRaw)}"
-                    negativeLookupCache.remove(negKey)
-                    cacheLyrics(key, SOURCE_LRCLIB, parsed.isSynchronized, onlineRaw, lrclibHash)
-                    return@withContext LyricsDocument(
-                        trackId = track.id,
-                        sourceName = SOURCE_LRCLIB,
-                        isSynchronized = parsed.isSynchronized,
-                        timing = parsed.timing,
-                        confidence = parsed.confidence,
-                        lines = parsed.lines,
-                        contentHash = lrclibHash
-                    )
-                }
-            }
-        }
-
         // 4. Generated word-timed demo lyrics for demo tracks so karaoke highlighting works out of the box
         if (track.source == TrackSource.DEMO) {
             val raw = buildWordTimedDemoLrc(track)
@@ -526,84 +563,6 @@ class LyricsRepository(
             else -> null
         }
     }.getOrNull()
-
-    private suspend fun fetchLrclibLyrics(track: Track): String? {
-        currentCoroutineContext().ensureActive()
-        val enc = { s: String -> URLEncoder.encode(s.trim(), "UTF-8") }
-        val params = buildList {
-            add("track_name=${enc(track.title)}")
-            add("artist_name=${enc(track.artist)}")
-            if (track.album.isNotBlank() && !track.album.equals("Unknown Album", ignoreCase = true)) {
-                add("album_name=${enc(track.album)}")
-            }
-            val durationSec = (track.durationMs + 500L) / 1000L
-            if (durationSec > 10L) {
-                add("duration=$durationSec")
-            }
-        }.joinToString("&")
-
-        val conn = try {
-            (URL("https://lrclib.net/api/get?$params").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 5_000
-                readTimeout = 6_000
-                setRequestProperty("User-Agent", "SunMusicApp/0.1.0 (Android)")
-                setRequestProperty("Accept", "application/json")
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Exception) {
-            return null
-        }
-
-        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-            if (cause != null) {
-                runCatching { conn.disconnect() }
-            }
-        }
-
-        return try {
-            currentCoroutineContext().ensureActive()
-            if (conn.responseCode !in 200..299) return null
-            val body = readBoundedUtf8(conn, MAX_LRCLIB_BYTES)
-            currentCoroutineContext().ensureActive()
-            if (body.isBlank()) return null
-            val json = org.json.JSONObject(body)
-            val synced = if (json.has("syncedLyrics") && !json.isNull("syncedLyrics")) {
-                json.optString("syncedLyrics", "").takeIf { it.isNotBlank() }
-            } else null
-            if (synced != null) return synced
-            if (json.has("plainLyrics") && !json.isNull("plainLyrics")) {
-                json.optString("plainLyrics", "").takeIf { it.isNotBlank() }
-            } else null
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Exception) {
-            currentCoroutineContext().ensureActive()
-            null
-        } finally {
-            cancelHandle?.dispose()
-            runCatching { conn.disconnect() }
-        }
-    }
-
-    private fun readBoundedUtf8(conn: HttpURLConnection, maxBytes: Int): String {
-        BufferedInputStream(conn.inputStream).use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(16 * 1024)
-            var total = 0
-            while (true) {
-                val n = input.read(buf)
-                if (n <= 0) break
-                total += n
-                if (total > maxBytes) {
-                    throw IllegalStateException("LRCLIB response exceeded ${maxBytes / (1024 * 1024)} MB limit.")
-                }
-                out.write(buf, 0, n)
-            }
-            return out.toString(Charsets.UTF_8.name())
-        }
-    }
 
     private fun shortSha256(text: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))

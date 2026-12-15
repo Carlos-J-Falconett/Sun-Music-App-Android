@@ -32,7 +32,12 @@ data class WorldRect(val left: Float, val top: Float, val right: Float, val bott
 /** [addedAt] (when it reached the library) orders albums released in the same year. */
 data class SkyAlbumInput(val key: String, val title: String, val year: Int?, val trackCount: Int, val addedAt: Long = 0L)
 
-data class SkyArtistInput(val id: String, val name: String, val albums: List<SkyAlbumInput>)
+data class SkyArtistInput(
+    val id: String,
+    val name: String,
+    val albums: List<SkyAlbumInput>,
+    val customShape: String? = null
+)
 
 /** One star. [albumIndex] indexes the artist's albums, newest first. */
 data class SkyStar(val albumIndex: Int, val x: Float, val y: Float, val diameter: Float)
@@ -53,10 +58,19 @@ data class SkyConstellation(
     val artistViewPositions: List<Pair<Float, Float>>,
     val anchorX: Float,
     val anchorY: Float,
-    /** Second spot for the name tag (the other side of the stars), used when the first one is crowded on screen. */
+    /** Second spot kept for API compatibility; sky labels remain statically pinned at [anchorX]/[anchorY]. */
     val altAnchorX: Float,
     val altAnchorY: Float,
-    val hitBox: WorldRect
+    val hitBox: WorldRect,
+    /** Non-overlapping world-space box permanently reserved for this artist's name tag. */
+    val labelBox: WorldRect = WorldRect(
+        anchorX - SkyLayoutEngine.labelSize(name).first / 2f,
+        anchorY - SkyLayoutEngine.labelSize(name).second / 2f,
+        anchorX + SkyLayoutEngine.labelSize(name).first / 2f,
+        anchorY + SkyLayoutEngine.labelSize(name).second / 2f
+    ),
+    /** The themed motif rendered for this constellation, or null if using a procedural star figure. */
+    val motif: ConstellationMotif? = null
 ) {
     /** Bounding box of every album position, at least 60 × 60, used to fit the artist view. */
     val starBox: WorldRect
@@ -109,11 +123,13 @@ object SpaceConstants {
     const val STEP_MAX = 100f
     const val MIN_SPACING = 76f
     const val FIRST_STAR_SPACING = 90f
-    const val MAX_SKY_STARS = 7
+    const val MAX_SKY_STARS = 12
     const val SCALE_MIN = 0.30f
     // The guide stops at 1.40; we zoom further so constellations open up into their album covers.
     const val SCALE_MAX = 2.40f
     const val DEFAULT_SCALE = 0.62f
+    /** Maximum screen width of a constellation name tag pill (dp); keeps even long names inside their cell. */
+    const val MAX_TAG_WIDTH_DP = 220f
 
     const val GLIDE_MS = 1400
     const val SEARCH_LETTER_PAUSE_MS = 1100L
@@ -206,9 +222,25 @@ object SkyLayoutEngine {
     /** Scale the name reservation is sized for: at the default zoom no two names touch. */
     private const val LABEL_SCALE = SpaceConstants.DEFAULT_SCALE
 
-    /** Estimated name-tag size in world units (pill: 10 + dot 7 + gap 6 + text + 10 dp, 26 dp tall). */
-    internal fun labelSize(name: String): Pair<Float, Float> =
-        ((33f + 6.9f * name.length) / LABEL_SCALE + 10f) to (26f / LABEL_SCALE + 10f)
+    /**
+     * Estimated name-tag size in world units (pill: 10 + dot 7 + gap 6 + text + 10 dp, 26 dp tall),
+     * accounting for wide / CJK glyphs and capped to [SpaceConstants.MAX_TAG_WIDTH_DP] so every
+     * artist gets a guaranteed non-overlapping static world box inside its region cell.
+     */
+    internal fun labelSize(name: String): Pair<Float, Float> {
+        var textWidthDp = 0f
+        for (ch in name) {
+            textWidthDp += when {
+                ch.code >= 0x2E80 -> 13.5f // CJK / Kana / Hangul wide glyphs
+                ch == 'W' || ch == 'M' || ch == 'm' || ch == 'w' -> 9.0f
+                ch.isUpperCase() -> 8.2f
+                ch == 'i' || ch == 'l' || ch == 'I' || ch == ' ' || ch == '.' || ch == '\'' -> 4.5f
+                else -> 7.4f
+            }
+        }
+        val pillWidthDp = (33f + textWidthDp).coerceAtMost(SpaceConstants.MAX_TAG_WIDTH_DP)
+        return (pillWidthDp / LABEL_SCALE + 14f) to (26f / LABEL_SCALE + 14f)
+    }
 
     fun compute(artists: List<SkyArtistInput>): SkyLayout {
         val byLetter = artists
@@ -294,11 +326,12 @@ object SkyLayoutEngine {
         artistViewPositions = artistViewPositions.map { (x, y) -> (x + dx) to (y + dy) },
         anchorX = anchorX + dx, anchorY = anchorY + dy,
         altAnchorX = altAnchorX + dx, altAnchorY = altAnchorY + dy,
-        hitBox = hitBox.shift(dx, dy)
+        hitBox = hitBox.shift(dx, dy),
+        labelBox = labelBox.shift(dx, dy)
     )
 
 
-    private data class LabelChoice(val box: WorldRect, val free: Boolean, val alt: WorldRect)
+    private data class LabelChoice(val box: WorldRect, val free: Boolean)
 
     /** Name tag spot: above the stars, else below, else nudged sideways; never outside the letter's cell. */
     private fun chooseLabel(
@@ -315,12 +348,16 @@ object SkyLayoutEngine {
             val left = (x - w / 2f).coerceIn(region.left + 4f, max(region.left + 4f, region.right - 4f - w))
             return WorldRect(left, y - h / 2f, left + w, y + h / 2f)
         }
-        val above = minY - 40f
-        val below = maxY + 40f
+        val above = minY - 42f
+        val below = maxY + 42f
+        val topSafeY = region.top + 2f + h / 2f
+        val bottomSafeY = region.bottom - 2f - h / 2f
         val candidates = listOf(
             box(cx, above), box(cx, below),
             box(cx - w / 3f, above), box(cx + w / 3f, above),
-            box(cx - w / 3f, below), box(cx + w / 3f, below)
+            box(cx - w / 3f, below), box(cx + w / 3f, below),
+            box(cx, minY - 56f), box(cx, maxY + 56f),
+            box(cx, topSafeY), box(cx, bottomSafeY)
         )
         fun free(b: WorldRect): Boolean {
             if (b.top < region.top + 2f || b.bottom > region.bottom - 2f) return false
@@ -330,10 +367,8 @@ object SkyLayoutEngine {
             return true
         }
         val chosen = candidates.firstOrNull { free(it) }
-        val primary = chosen ?: candidates[0]
-        val isAbove = primary.centerY < minY
-        val alt = candidates.firstOrNull { it.centerY < minY != isAbove && free(it) } ?: box(cx, if (isAbove) below else above)
-        return LabelChoice(primary, chosen != null, alt)
+        val fallbackY = above.coerceIn(topSafeY, max(topSafeY, bottomSafeY))
+        return LabelChoice(chosen ?: box(cx, fallbackY), chosen != null)
     }
 
     private class Figure(val pts: ArrayList<FloatArray>, val edges: ArrayList<Pair<Int, Int>>, val heading: Float)
@@ -362,7 +397,7 @@ object SkyLayoutEngine {
     ): Figure? {
         val pts = arrayListOf(start)
         val edges = ArrayList<Pair<Int, Int>>()
-        val stepBase = 80f + rng.nextFloat() * 28f
+        val stepBase = if (wanted >= 9) 79f + rng.nextFloat() * 14f else 80f + rng.nextFloat() * 28f
         fun step() = (stepBase * (0.88f + rng.nextFloat() * 0.26f)).coerceAtLeast(SpaceConstants.MIN_SPACING + 2f)
         var heading = rng.nextFloat() * (2f * PI.toFloat())
 
@@ -388,7 +423,10 @@ object SkyLayoutEngine {
         }
 
         when (shape) {
-            ConstellationShape.WALK -> walkFrom({ (rng.nextFloat() * 2f - 1f) * 0.75f })
+            ConstellationShape.WALK -> {
+                val maxTurn = if (wanted >= 9) 1.15f else 0.75f
+                walkFrom({ (rng.nextFloat() * 2f - 1f) * maxTurn })
+            }
             ConstellationShape.ZIGZAG -> {
                 val amp = 0.6f + rng.nextFloat() * 0.4f
                 val base = heading
@@ -487,6 +525,125 @@ object SkyLayoutEngine {
         return Figure(pts, edges, heading)
     }
 
+    /**
+     * Places a handcrafted [ConstellationMotif] upright inside [usable] using exact uniform scaling
+     * so the recognizable figure proportions and [SpaceConstants.MIN_SPACING] are strictly preserved.
+     */
+    private fun placeMotif(
+        artistName: String,
+        motif: ConstellationMotif,
+        wanted: Int,
+        region: WorldRect,
+        usable: WorldRect,
+        rng: Random,
+        occ: Occupancy
+    ): Pair<Figure, LabelChoice>? {
+        val tpl = motif.layoutForCount(wanted)
+        val minScale = (SpaceConstants.MIN_SPACING + 2f) / tpl.minPairwiseDist
+        val availW = usable.width - 2f
+        val availH = usable.height - 2f
+
+        fun rotateAndCenter(tilt: Float): Triple<List<Pair<Float, Float>>, Float, Float> {
+            val c = cos(tilt)
+            val s = sin(tilt)
+            val rot = tpl.points.map { (x, y) -> (x * c - y * s) to (x * s + y * c) }
+            val minX = rot.minOf { it.first }; val maxX = rot.maxOf { it.first }
+            val minY = rot.minOf { it.second }; val maxY = rot.maxOf { it.second }
+            val cx = (minX + maxX) / 2f; val cy = (minY + maxY) / 2f
+            val centered = rot.map { (x, y) -> (x - cx) to (y - cy) }
+            return Triple(centered, max(0.01f, maxX - minX), max(0.01f, maxY - minY))
+        }
+
+        // Subtle seeded upright tilt (±4.6°) so shapes feel organic while remaining unmistakably upright.
+        val rawTilt = (rng.nextFloat() * 2f - 1f) * 0.08f
+        var (unitPts, rotW, rotH) = rotateAndCenter(rawTilt)
+        var maxFitScale = min(availW / rotW, availH / rotH)
+        if (minScale > maxFitScale) {
+            val straight = rotateAndCenter(0f)
+            unitPts = straight.first; rotW = straight.second; rotH = straight.third
+            maxFitScale = min(availW / rotW, availH / rotH)
+        }
+        if (minScale > maxFitScale) return null
+
+        val desiredScale = max(minScale * 1.04f, min(168f, 118f + wanted * 4f))
+        val preferredScale = desiredScale.coerceIn(minScale, maxFitScale)
+        val scalesToTry = if (preferredScale > minScale * 1.015f) {
+            listOf(preferredScale, minScale)
+        } else {
+            listOf(preferredScale)
+        }
+
+        val lastIdx = wanted - 1
+        val prevIdx = tpl.edges.lastOrNull { it.first == lastIdx || it.second == lastIdx }
+            ?.let { if (it.first == lastIdx) it.second else it.first }
+            ?: (lastIdx - 1).coerceAtLeast(0)
+        val heading = kotlin.math.atan2(
+            unitPts[lastIdx].second - unitPts[prevIdx].second,
+            unitPts[lastIdx].first - unitPts[prevIdx].first
+        )
+
+        var bestFig: Figure? = null
+        var bestLabel: LabelChoice? = null
+        var bestScore = -1
+
+        for ((scalePass, scale) in scalesToTry.withIndex()) {
+            val halfW = rotW * scale / 2f + 0.5f
+            val halfH = rotH * scale / 2f + 0.5f
+            val minCx = usable.left + halfW
+            val maxCx = max(minCx, usable.right - halfW)
+            val minCy = usable.top + halfH
+            val maxCy = max(minCy, usable.bottom - halfH)
+
+            val spanX = maxCx - minCx
+            val spanY = maxCy - minCy
+            val midCx = (minCx + maxCx) / 2f
+            val midCy = (minCy + maxCy) / 2f
+
+            val deterministicCenters = listOf(
+                (midCx + (rng.nextFloat() * 2f - 1f) * spanX * 0.25f) to (midCy + (rng.nextFloat() * 2f - 1f) * spanY * 0.25f),
+                midCx to maxCy,
+                midCx to minCy,
+                minCx to maxCy,
+                maxCx to maxCy,
+                minCx to minCy,
+                maxCx to minCy
+            )
+            val randomTries = if (scalePass == 0) 40 else 20
+            val totalTries = deterministicCenters.size + randomTries
+
+            for (attempt in 0 until totalTries) {
+                val (cx, cy) = if (attempt < deterministicCenters.size) {
+                    deterministicCenters[attempt]
+                } else {
+                    (minCx + rng.nextFloat() * spanX) to (minCy + rng.nextFloat() * spanY)
+                }
+
+                var valid = true
+                val pts = ArrayList<FloatArray>(wanted)
+                for (i in 0 until wanted) {
+                    val x = cx + unitPts[i].first * scale
+                    val y = cy + unitPts[i].second * scale
+                    if (!usable.contains(x, y) || !occ.starFree(x, y, SpaceConstants.MIN_SPACING)) {
+                        valid = false
+                        break
+                    }
+                    pts += floatArrayOf(x, y)
+                }
+                if (!valid) continue
+
+                val label = chooseLabel(artistName, pts, region, occ)
+                val score = (if (label.free) 100 else 10) + if (scalePass == 0) 5 else 0
+                if (score > bestScore) {
+                    bestFig = Figure(pts, ArrayList(tpl.edges), heading)
+                    bestLabel = label
+                    bestScore = score
+                }
+                if (label.free) return bestFig!! to bestLabel!!
+            }
+        }
+        return if (bestFig != null && bestLabel != null) bestFig to bestLabel else null
+    }
+
     private fun place(
         artist: SkyArtistInput,
         letter: Char,
@@ -502,50 +659,75 @@ object SkyLayoutEngine {
                 .thenByDescending { it.addedAt }
                 .thenBy { it.title.lowercase() }
         )
-        // Up to 7 stars in the sky: the newest 7. Older albums continue the chain in the artist view only,
-        // so it reads newest → oldest from end to end.
+        // Up to MAX_SKY_STARS (12) stars in the sky: the newest releases. Older albums continue the chain
+        // in the artist view only, so it reads newest → oldest from end to end.
         val skyIndices = albums.indices.take(SpaceConstants.MAX_SKY_STARS)
 
         val usable = WorldRect(region.left + 50f, region.top + 60f, region.right - 50f, region.bottom - 60f)
         val rng = Random(stableSeed(artist.id))
         val wanted = skyIndices.size
         val minimum = min(3, wanted)
-        val preferred = pickShape(wanted, rng)
-        val ok: (Float, Float, List<FloatArray>) -> Boolean = { x, y, own ->
-            usable.contains(x, y) && own.all { hypot(it[0] - x, it[1] - y) >= SpaceConstants.MIN_SPACING } &&
-                occ.starFree(x, y, SpaceConstants.MIN_SPACING)
+        val resolvedMotif = ConstellationMotifs.resolve(artist.name, artist.customShape)
+
+        var chosenFig: Figure? = null
+        var chosenLabel: LabelChoice? = null
+        var usedMotif = false
+
+        if (resolvedMotif != null && wanted >= 2) {
+            val placedMotif = placeMotif(artist.name, resolvedMotif, wanted, region, usable, rng, occ)
+            if (placedMotif != null && (placedMotif.second.free || lastChance)) {
+                chosenFig = placedMotif.first
+                chosenLabel = placedMotif.second
+                usedMotif = true
+            } else if (!lastChance) {
+                // Cell is too crowded for this artist's themed motif; let compute() open a fresh cell.
+                return null
+            }
         }
 
-        // Several attempts (deterministic per seed); after half of them a figure that will not fit gives way
-        // to a plain walk. Best = most stars, then a name tag spot that collides with nothing.
-        var best: Figure? = null
-        var bestLabel: LabelChoice? = null
-        var bestScore = -1
-        for (attempt in 0 until 40) {
-            val shape = if (attempt < 24) preferred else ConstellationShape.WALK
-            var first: FloatArray? = null
-            repeat(60) {
-                if (first == null) {
-                    val x = usable.left + rng.nextFloat() * usable.width
-                    val y = usable.top + rng.nextFloat() * usable.height
-                    if (occ.starFree(x, y, SpaceConstants.FIRST_STAR_SPACING)) first = floatArrayOf(x, y)
+        if (chosenFig == null) {
+            val preferred = pickShape(wanted, rng)
+            val ok: (Float, Float, List<FloatArray>) -> Boolean = { x, y, own ->
+                usable.contains(x, y) && own.all { hypot(it[0] - x, it[1] - y) >= SpaceConstants.MIN_SPACING } &&
+                    occ.starFree(x, y, SpaceConstants.MIN_SPACING)
+            }
+
+            // Several attempts (deterministic per seed); after half of them a figure that will not fit gives way
+            // to a plain walk. Best = most stars, then a name tag spot that collides with nothing.
+            var best: Figure? = null
+            var bestLabel: LabelChoice? = null
+            var bestScore = -1
+            for (attempt in 0 until 40) {
+                val shape = if (attempt < 24) preferred else ConstellationShape.WALK
+                var first: FloatArray? = null
+                repeat(60) {
+                    if (first == null) {
+                        val x = usable.left + rng.nextFloat() * usable.width
+                        val y = usable.top + rng.nextFloat() * usable.height
+                        if (occ.starFree(x, y, SpaceConstants.FIRST_STAR_SPACING)) first = floatArrayOf(x, y)
+                    }
                 }
+                val start = first ?: continue
+                val fig = figure(shape, wanted, start, rng, ok) ?: continue
+                if (fig.pts.size < minimum) continue
+                val label = chooseLabel(artist.name, fig.pts, region, occ)
+                val score = fig.pts.size * 10 + if (label.free) 5 else 0
+                if (score > bestScore) {
+                    best = fig; bestLabel = label; bestScore = score
+                }
+                if (fig.pts.size == wanted && label.free) break
             }
-            val start = first ?: continue
-            val fig = figure(shape, wanted, start, rng, ok) ?: continue
-            if (fig.pts.size < minimum) continue
-            val label = chooseLabel(artist.name, fig.pts, region, occ)
-            val score = fig.pts.size * 10 + if (label.free) 5 else 0
-            if (score > bestScore) {
-                best = fig; bestLabel = label; bestScore = score
-            }
-            if (fig.pts.size == wanted && label.free) break
+            val fig = best ?: return null
+            val label = bestLabel!!
+            // A full cell should hand the artist to the next cell rather than crowd a name on top of another
+            // or drop sky stars, unless this artist is the first in a fresh cell.
+            if ((!label.free || fig.pts.size < wanted) && !lastChance) return null
+            chosenFig = fig
+            chosenLabel = label
         }
-        val fig = best ?: return null
-        val label = bestLabel!!
-        // A full cell should hand the artist to the next cell rather than crowd a name on top of another,
-        // unless this artist is the first in a fresh cell.
-        if (!label.free && !lastChance) return null
+
+        val fig = chosenFig
+        val label = chosenLabel!!
         val pts = fig.pts
 
         val minX = pts.minOf { it[0] }; val maxX = pts.maxOf { it[0] }
@@ -598,9 +780,11 @@ object SkyLayoutEngine {
             artistViewPositions = positions.map { it!! },
             anchorX = label.box.centerX,
             anchorY = label.box.centerY,
-            altAnchorX = label.alt.centerX,
-            altAnchorY = label.alt.centerY,
-            hitBox = hit
+            altAnchorX = label.box.centerX,
+            altAnchorY = label.box.centerY,
+            hitBox = hit,
+            labelBox = label.box,
+            motif = if (usedMotif || (resolvedMotif != null && wanted == 1)) resolvedMotif else null
         )
     }
 }

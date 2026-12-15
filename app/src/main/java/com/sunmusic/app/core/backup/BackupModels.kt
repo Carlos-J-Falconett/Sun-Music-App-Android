@@ -9,6 +9,8 @@ import com.sunmusic.app.core.model.EqPreset
 import com.sunmusic.app.core.model.PaperPreset
 import com.sunmusic.app.core.model.ShelfMaterial
 import com.sunmusic.app.core.model.ShelfStyle
+import com.sunmusic.app.core.model.SpaceCollectionStyle
+import com.sunmusic.app.core.model.SpaceStatsBackground
 import com.sunmusic.app.core.model.Track
 import com.sunmusic.app.core.model.VisualizerStyle
 import com.sunmusic.app.core.stats.YearlyRecap
@@ -680,6 +682,11 @@ object BackupJsonCodec {
         put("previewYearlyRecapEarly", s.previewYearlyRecapEarly)
         put("constellationLibrary", s.constellationLibrary)
         put("constellationSongNamesOnPlanets", s.constellationSongNamesOnPlanets)
+        put("constellationFavoritesOnly", s.constellationFavoritesOnly)
+        put("constellationLetterIndex", s.constellationLetterIndex)
+        put("constellationCollectionStyle", s.constellationCollectionStyle.name)
+        put("constellationScienceBookPlaylists", s.constellationScienceBookPlaylists)
+        put("constellationStatsBackground", s.constellationStatsBackground.name)
         put("libraryIncludesStreamable", s.libraryIncludesStreamable)
         put("eqEnabled", s.eqEnabled)
         if (s.globalEqGainsDb.size == 10) {
@@ -711,6 +718,11 @@ object BackupJsonCodec {
             previewYearlyRecapEarly = o.optBoolean("previewYearlyRecapEarly", false),
             constellationLibrary = o.optBoolean("constellationLibrary", false),
             constellationSongNamesOnPlanets = o.optBoolean("constellationSongNamesOnPlanets", false),
+            constellationFavoritesOnly = o.optBoolean("constellationFavoritesOnly", false),
+            constellationLetterIndex = o.optBoolean("constellationLetterIndex", true),
+            constellationCollectionStyle = enumOrDefault(o.optClean("constellationCollectionStyle"), SpaceCollectionStyle.STELLAR_OBSERVATORY),
+            constellationScienceBookPlaylists = o.optBoolean("constellationScienceBookPlaylists", true),
+            constellationStatsBackground = enumOrDefault(o.optClean("constellationStatsBackground"), SpaceStatsBackground.GALAXY),
             libraryIncludesStreamable = o.optBoolean("libraryIncludesStreamable", true),
             eqEnabled = o.optBoolean("eqEnabled", false),
             globalEqGainsDb = gains

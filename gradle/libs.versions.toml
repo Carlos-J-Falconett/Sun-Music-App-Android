@@ -15,6 +15,7 @@ coroutines = "1.11.0"
 documentfile = "1.0.0"
 window = "1.5.0"
 media3 = "1.6.1"
+mlkitLanguageId = "17.0.6"
 junit = "4.13.2"
 
 [libraries]
@@ -48,6 +49,7 @@ androidx-media3-session = { group = "androidx.media3", name = "media3-session", 
 androidx-media3-common = { group = "androidx.media3", name = "media3-common", version.ref = "media3" }
 
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
+mlkit-language-id = { group = "com.google.mlkit", name = "language-id", version.ref = "mlkitLanguageId" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]

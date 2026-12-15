@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -34,6 +35,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -56,6 +60,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -83,9 +88,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -98,17 +103,12 @@ import com.sunmusic.app.ui.components.HeaderTabPillSlot
 import com.sunmusic.app.ui.components.SunRootHeaderGap
 import com.sunmusic.app.ui.components.SunRootHeaderHeight
 import com.sunmusic.app.ui.components.SunRootHeaderHorizontalPadding
-import com.sunmusic.app.ui.components.SunRootHeaderTitleWidth
 import com.sunmusic.app.ui.components.SunRootHeaderTopPadding
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.max
 
-/** Name-tag widths survive leaving and reopening the sky (keyed by font scale and density). */
-private object TagWidthCache {
-    private val maps = HashMap<Pair<Float, Float>, HashMap<String, Float>>()
-    fun forScale(fontScale: Float, density: Float): HashMap<String, Float> = maps.getOrPut(fontScale to density) { HashMap() }
-}
+private const val NO_ARTIST_FOUND = "No artist found"
 
 internal enum class SkyFilter(val label: String) { ALL("All"), MOST_PLAYED("Most played"), NEW("New") }
 
@@ -137,12 +137,6 @@ internal class SkyData(
         (albumsByKey[albumKey]?.latestAddedAt ?: 0L) > now - THIRTY_DAYS_MS
 
     /** The constellation with the most plays (or most songs) is "home". */
-    val homeArtist: SkyConstellation? by lazy {
-        layout.constellations.maxByOrNull { c ->
-            (artistPlays[c.artistId] ?: 0) * 1000L + c.albums.sumOf { it.trackCount }
-        }
-    }
-
     fun album(c: SkyConstellation, index: Int): AlbumGroup? = albumsByKey[c.albums[index].key]
 
     fun newestAlbumKey(c: SkyConstellation): String = c.albums.first().key
@@ -161,6 +155,8 @@ internal class SkyUiState {
     var filter by mutableStateOf(SkyFilter.ALL)
     var outlineLetter by mutableStateOf<Char?>(null)
     var outlineArtistId by mutableStateOf<String?>(null)
+    /** A search has moved the camera; emptying the search flies back to the default view. */
+    var searchMovedCamera = false
     var status by mutableStateOf("")
     var matches by mutableStateOf<List<SkyConstellation>>(emptyList())
     /** Album whose cover is currently flying out of the sky into its sun (not drawn in place meanwhile). */
@@ -173,11 +169,13 @@ internal fun skyCoverAlpha(s: Float): Float = ((s - 0.85f) / 0.35f).coerceIn(0f,
 /** Cover diameter in world units when zoomed in; always well under the 76-unit star spacing. */
 internal fun skyCoverDiameter(trackCount: Int): Float = (30f + 1.4f * trackCount).coerceIn(34f, 54f)
 
-internal fun homeTarget(data: SkyData, isWide: Boolean): Triple<Float, Float, Float> {
-    val home = data.homeArtist ?: return Triple(data.layout.worldWidth / 2f, data.layout.worldHeight / 2f, SpaceConstants.DEFAULT_SCALE)
-    val box = home.skyStarBox
-    return Triple(box.centerX, box.centerY + if (isWide) 0f else 60f, SpaceConstants.DEFAULT_SCALE)
-}
+/**
+ * The sky's default view: the centre of the whole library at the opening zoom. Used when the app opens
+ * and when a search is cleared, so both always land on exactly the same view.
+ */
+@Suppress("UNUSED_PARAMETER")
+internal fun homeTarget(data: SkyData, isWide: Boolean): Triple<Float, Float, Float> =
+    Triple(data.layout.worldWidth / 2f, data.layout.worldHeight / 2f, SpaceConstants.DEFAULT_SCALE)
 
 @Composable
 internal fun ConstellationSky(
@@ -199,7 +197,10 @@ internal fun ConstellationSky(
     onPlayAlbum: (AlbumGroup, Boolean) -> Unit,
     onPlayAlbumNext: (AlbumGroup) -> Unit,
     onQueueAlbum: (AlbumGroup) -> Unit,
-    onOpenAlbumPage: (AlbumGroup) -> Unit
+    onOpenAlbumPage: (AlbumGroup) -> Unit,
+    favoritesOnly: Boolean = false,
+    onSetFavoritesOnly: (Boolean) -> Unit = {},
+    showLetterIndex: Boolean = true
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -363,12 +364,14 @@ internal fun ConstellationSky(
 
         // ---- Chrome: name tags, header, rail, minimap ----
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = chromeAlpha() }) {
-            NameTags(data, albumColors, camera, ui, bottomPaddingDp, headerDp, interactive, tagBounds, onOpenArtist)
+            NameTags(data, albumColors, camera, ui, interactive, tagBounds, onOpenArtist)
 
             SkyHeader(
                 data = data,
                 ui = ui,
                 isWide = isWide,
+                favoritesOnly = favoritesOnly,
+                onSetFavoritesOnly = onSetFavoritesOnly,
                 onShuffleAll = onShuffleAll,
                 onSearchChange = { q -> ui.query = q; ui.railLetter = null },
                 onCloseSearch = {
@@ -390,13 +393,16 @@ internal fun ConstellationSky(
                 onOpenArtist = onOpenArtist
             )
 
-            AzRail(
+            // A–Z index on the left edge (Settings ▸ Letter index can hide it)
+            if (showLetterIndex) AzRail(
                 letters = data.layout.lettersPresent,
                 active = ui.railLetter,
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    .align(Alignment.TopStart)
+                    // Sliding along the letters must not trigger Android's edge swipe-back
+                    .systemGestureExclusion()
                     .padding(
-                        end = if (isWide) 8.dp else 4.dp,
+                        start = if (isWide) 8.dp else 4.dp,
                         top = if (isWide) 160.dp else 178.dp,
                         bottom = (bottomPaddingDp + if (isWide) 40 else 70).dp
                     ),
@@ -450,7 +456,8 @@ internal fun ConstellationSky(
         if (q.isEmpty()) {
             ui.status = ""
             ui.matches = emptyList()
-            if (ui.outlineArtistId != null || (ui.outlineLetter != null && ui.railLetter == null)) {
+            if (ui.searchMovedCamera || ui.outlineArtistId != null || (ui.outlineLetter != null && ui.railLetter == null)) {
+                ui.searchMovedCamera = false
                 ui.outlineArtistId = null
                 ui.outlineLetter = null
                 val h = homeTarget(data, isWide)
@@ -458,6 +465,7 @@ internal fun ConstellationSky(
             }
             return@LaunchedEffect
         }
+        ui.searchMovedCamera = true
         delay(140)
         val key = skySortKey(q)
         val letter = skyLetter(q)
@@ -474,8 +482,10 @@ internal fun ConstellationSky(
         ui.railLetter = null
         when {
             matches.isEmpty() -> {
-                ui.status = "No artist starts with “$q”"
+                ui.status = NO_ARTIST_FOUND
                 ui.outlineArtistId = null
+                // Nothing matches: no letter cluster stays lit from the earlier letters (e.g. "j" → "js")
+                ui.outlineLetter = null
             }
             matches.size == 1 && q.length >= 2 -> {
                 ui.status = "Found ${matches[0].name}"
@@ -484,7 +494,8 @@ internal fun ConstellationSky(
                 val t = camera.fit(matches[0].hitBox, 1.0f)
                 camera.launchGlide(scope, t.first, t.second, t.third, glideMs)
             }
-            matches.size in 2..3 && q.length >= 2 -> {
+            // Two or more letters: home in on exactly the matching artists (e.g. "sh"), never the whole letter.
+            q.length >= 2 -> {
                 ui.status = "${matches.size} artists match"
                 ui.outlineArtistId = null
                 ui.outlineLetter = null
@@ -540,6 +551,7 @@ private fun SkyCanvas(
             background?.let {
                 drawImage(
                     it,
+                    srcSize = SkyBackground.srcSizeFor(it, data.layout.worldWidth, data.layout.worldHeight),
                     dstOffset = IntOffset.Zero,
                     dstSize = IntSize(data.layout.worldWidth.toInt(), data.layout.worldHeight.toInt()),
                     filterQuality = FilterQuality.Low
@@ -706,81 +718,59 @@ private fun NameTags(
     albumColors: Map<String, Color>,
     camera: SkyCamera,
     ui: SkyUiState,
-    bottomPaddingDp: Int,
-    headerDp: Float,
     interactive: Boolean,
     tagBounds: MutableMap<String, Rect>,
     onOpenArtist: (SkyConstellation) -> Unit
 ) {
-    val measurer = rememberTextMeasurer()
-    val fontScale = LocalDensity.current.fontScale
-    // Tag widths in px, measured once per name and font scale and kept for the whole session.
-    val tagWidths = remember(fontScale, camera.density) { TagWidthCache.forScale(fontScale, camera.density) }
-    // Who gets a tag first when two would collide: the searched / selected artist, then the most played,
-    // then the biggest discography.
-    val priority = remember(data) {
-        data.layout.constellations.sortedWith(
+    val density = LocalDensity.current
+    // Precompute the non-overlapping set of artist labels in world space ONCE per library.
+    // Because this never depends on pan, zoom, or viewport edges, every artist's name stays
+    // statically pinned to its single world anchor and never jumps or pops into different locations.
+    val staticConstellations = remember(data) {
+        val priority = data.layout.constellations.sortedWith(
             compareByDescending<SkyConstellation> { data.artistPlays[it.artistId] ?: 0 }
                 .thenByDescending { it.albums.size }
                 .thenBy { skySortKey(it.name) }
         )
+        val occ = Occupancy()
+        val kept = ArrayList<SkyConstellation>(priority.size)
+        priority.forEach { c ->
+            if (occ.labelFree(c.labelBox)) {
+                occ.addLabel(c.labelBox)
+                kept += c
+            }
+        }
+        kept
     }
-    // Screen-space decluttering: tags never overlap. Each tag tries its spot above the stars, then the one
-    // on the other side; if both collide with a tag already placed it waits until you zoom in.
-    val placedTags by remember(data, bottomPaddingDp, headerDp) {
-        derivedStateOf {
-            if (camera.s < SpaceConstants.SCALE_MIN || camera.viewport == Rect.Zero) return@derivedStateOf emptyList<Pair<String, Boolean>>()
-            val d = camera.density
-            val top = 110f * d
-            val bottom = camera.viewport.bottom
-            val right = camera.viewport.right
-            val tagH = 26f * d
-            val gap = 4f * d
-            val cell = 160f
-            val grid = HashMap<Long, MutableList<Rect>>()
-            fun cells(r: Rect): List<Long> {
-                val out = ArrayList<Long>(4)
-                for (gx in (r.left / cell).toInt()..(r.right / cell).toInt())
-                    for (gy in (r.top / cell).toInt()..(r.bottom / cell).toInt()) out += (gx.toLong() shl 32) or (gy.toLong() and 0xffffffffL)
-                return out
-            }
-            fun collides(r: Rect) = cells(r).any { k -> grid[k]?.any { it.overlaps(r) } == true }
-            fun add(r: Rect) = cells(r).forEach { k -> grid.getOrPut(k) { ArrayList() } += r }
 
-            val first = ui.outlineArtistId
-            val matched = if (ui.query.isNotBlank()) ui.matches.map { it.artistId }.toSet() else emptySet()
-            val ordered = priority.sortedByDescending { (if (it.artistId == first) 2 else 0) + (if (it.artistId in matched) 1 else 0) }
-            val out = ArrayList<Pair<String, Boolean>>()
-            ordered.forEach { c ->
-                // Off-screen constellations are skipped before measuring anything: only names that could
-                // show are ever measured, so opening the sky never measures the whole library.
-                val p0 = camera.toScreen(c.anchorX, c.anchorY)
-                val p1 = camera.toScreen(c.altAnchorX, c.altAnchorY)
-                val margin = 400f * d
-                if ((p0.y < top && p1.y < top) || (p0.y > bottom && p1.y > bottom) ||
-                    (p0.x < -margin && p1.x < -margin) || (p0.x > right + margin && p1.x > right + margin)
-                ) return@forEach
-                val w = tagWidths.getOrPut(c.name) {
-                    measurer.measure(c.name, SpaceTheme.nameTag).size.width + 33f * d
-                }
-                for (alt in listOf(false, true)) {
-                    val p = if (alt) p1 else p0
-                    val r = Rect(p.x - w / 2f - gap, p.y - tagH / 2f - gap, p.x + w / 2f + gap, p.y + tagH / 2f + gap)
-                    if (r.right < 0f || r.left > right || p.y < top || p.y > bottom) continue
-                    if (collides(r)) continue
-                    add(r)
-                    out += c.artistId to alt
-                    break
+    // Pure viewport culling for rendering performance — never affects any tag's position or neighbor visibility.
+    val visibleTagIds by remember(data, staticConstellations) {
+        derivedStateOf {
+            if (camera.viewport == Rect.Zero) return@derivedStateOf emptyList<String>()
+            val searching = ui.query.isNotBlank()
+            val source = if (searching) {
+                val matched = ui.matches.mapTo(HashSet()) { it.artistId }
+                data.layout.constellations.filter { it.artistId in matched }
+            } else {
+                staticConstellations
+            }
+            val visible = camera.visibleWorld(marginDp = 80f)
+            source.mapNotNull { c ->
+                val lb = c.labelBox
+                if (lb.right < visible.left || lb.left > visible.right || lb.bottom < visible.top || lb.top > visible.bottom) {
+                    null
+                } else {
+                    c.artistId
                 }
             }
-            out
         }
     }
-    placedTags.forEach { (id, alt) ->
+
+    visibleTagIds.forEach { id ->
         val c = data.constellationById[id] ?: return@forEach
         androidx.compose.runtime.key(id) {
             DisposableEffect(id) { onDispose { tagBounds.remove(id) } }
-            val highlighted = ui.outlineArtistId == id || ui.matches.any { it.artistId == id } && ui.query.isNotBlank()
+            val highlighted = ui.outlineArtistId == id || (ui.query.isNotBlank() && ui.matches.any { it.artistId == id })
             val dotColor = AlbumColors(albumColors[data.newestAlbumKey(c)] ?: SpaceTheme.textLabel).star
             val artist = data.artistsById[id]
             Box(
@@ -788,11 +778,30 @@ private fun NameTags(
                     .layout { measurable, constraints ->
                         val p = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
                         layout(p.width, p.height) {
-                            val pos = if (alt) camera.toScreen(c.altAnchorX, c.altAnchorY) else camera.toScreen(c.anchorX, c.anchorY)
+                            val pos = camera.toScreen(c.anchorX, c.anchorY)
+                            val ppu = camera.pxPerUnit
+                            // Keep each pill strictly inside its permanently reserved world labelBox:
+                            // full 1x size at default and zoomed-in views, scaling smoothly with the sky
+                            // when zoomed out so no artist name can ever cover another artist's name.
+                            val pillW = p.width.toFloat().coerceAtLeast(1f)
+                            val pillH = (26f * density.density).coerceAtLeast(1f)
+                            val availW = ((c.labelBox.width - 4f) * ppu).coerceAtLeast(1f)
+                            val availH = ((c.labelBox.height - 4f) * ppu).coerceAtLeast(1f)
+                            val tagScale = minOf(1f, availW / pillW, availH / pillH).coerceAtLeast(0.15f)
+
                             val x = (pos.x - p.width / 2f).toInt()
                             val y = (pos.y - p.height / 2f).toInt()
-                            tagBounds[id] = Rect(x.toFloat(), y.toFloat(), (x + p.width).toFloat(), (y + p.height).toFloat())
-                            p.place(x, y)
+                            val halfW = (pillW * tagScale) / 2f
+                            val halfH = (p.height * tagScale) / 2f
+                            if (pos.y >= camera.viewport.top - halfH && pos.y <= camera.viewport.bottom + halfH) {
+                                tagBounds[id] = Rect(pos.x - halfW, pos.y - halfH, pos.x + halfW, pos.y + halfH)
+                            } else {
+                                tagBounds.remove(id)
+                            }
+                            p.placeWithLayer(x, y) {
+                                scaleX = tagScale
+                                scaleY = tagScale
+                            }
                         }
                     }
                     // No pointer handler here on purpose: touches fall through to the sky (see tagBounds).
@@ -806,6 +815,7 @@ private fun NameTags(
                 Row(
                     Modifier
                         .height(26.dp)
+                        .widthIn(max = SpaceConstants.MAX_TAG_WIDTH_DP.dp)
                         .clip(RoundedCornerShape(13.dp))
                         .background(SpaceTheme.tagFill)
                         .border(1.dp, if (highlighted) SpaceTheme.accent.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.14f), RoundedCornerShape(13.dp))
@@ -825,7 +835,8 @@ private fun NameTags(
                         text = artist?.name ?: c.name,
                         style = SpaceTheme.nameTag,
                         color = if (highlighted) SpaceTheme.accentSoft else SpaceTheme.textBody,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -842,6 +853,8 @@ private fun SkyHeader(
     data: SkyData,
     ui: SkyUiState,
     isWide: Boolean,
+    favoritesOnly: Boolean,
+    onSetFavoritesOnly: (Boolean) -> Unit,
     onShuffleAll: () -> Unit,
     onSearchChange: (String) -> Unit,
     onCloseSearch: () -> Unit,
@@ -874,14 +887,20 @@ private fun SkyHeader(
                 if (ui.searchOpen && !isWide) {
                     SearchField(ui.query, onSearchChange, onCloseSearch, focus, Modifier.weight(1f))
                 } else if (isWide) {
-                    Column(Modifier.width(SunRootHeaderTitleWidth)) {
-                        Text("Library", style = SpaceTheme.screenTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            "${data.layout.constellations.size} artists · A to Z across the sky",
-                            style = SpaceTheme.meta,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    // Equal room either side, so the tab bar sits in the exact centre of the screen
+                    // The sort button sits beside the title, leaving the right side to Shuffle and a roomy search
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f, fill = false)) {
+                            Text("Library", style = SpaceTheme.screenTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${data.layout.constellations.size} artists · ${if (favoritesOnly) "favorites" else "A to Z across the sky"}",
+                                style = SpaceTheme.meta,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        SkyFilterButton(favoritesOnly, onSetFavoritesOnly)
                     }
                     HeaderTabPillSlot()
                     Row(
@@ -899,15 +918,20 @@ private fun SkyHeader(
                         }
                     }
                 } else {
-                    Column(Modifier.weight(1f)) {
-                        Text("Library", style = SpaceTheme.screenTitle)
-                        Text(
-                            "${data.layout.constellations.size} artists · A to Z across the sky",
-                            style = SpaceTheme.meta,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f, fill = false)) {
+                            Text("Library", style = SpaceTheme.screenTitle)
+                            Text(
+                                "${data.layout.constellations.size} artists · ${if (favoritesOnly) "favorites" else "A to Z across the sky"}",
+                                style = SpaceTheme.meta,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        SkyFilterButton(favoritesOnly, onSetFavoritesOnly)
                     }
+                    Spacer(Modifier.width(10.dp))
                     ShuffleAllButton(onShuffleAll)
                     Spacer(Modifier.width(10.dp))
                     Box(
@@ -924,21 +948,70 @@ private fun SkyHeader(
                 }
             }
         }
-        if (ui.query.isNotBlank()) {
-            SuggestionsPanel(
-                ui = ui,
-                data = data,
+        // No suggestion list under the search: the matching constellations light up in the sky and the
+        // camera flies to them, so a list would only cover the view. Only "nothing matches" gets a note.
+        if (ui.query.isNotBlank() && ui.status == NO_ARTIST_FOUND) {
+            Text(
+                NO_ARTIST_FOUND,
+                style = SpaceTheme.body14,
+                color = SpaceTheme.accentSoft,
                 modifier = Modifier
                     .padding(horizontal = hPad)
-                    .then(if (isWide) Modifier.widthIn(max = 340.dp).align(Alignment.End) else Modifier.fillMaxWidth()),
-                onPick = { c ->
-                    if (ui.outlineArtistId == c.artistId && ui.query == c.name) onOpenArtist(c) else onPickSuggestion(c)
-                }
+                    .then(if (isWide) Modifier.align(Alignment.End) else Modifier)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(SpaceTheme.glass)
+                    .border(1.dp, SpaceTheme.glassBorder, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }
             )
         }
     }
     LaunchedEffect(ui.searchOpen) {
         if (ui.searchOpen && !isWide) runCatching { focus.requestFocus() }
+    }
+}
+
+/** Which songs the sky shows: all of them, or only favorites (and the albums and artists that have them). */
+@Composable
+private fun SkyFilterButton(favoritesOnly: Boolean, onSet: (Boolean) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Box(
+            Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(if (favoritesOnly) SpaceTheme.accent.copy(alpha = 0.16f) else SpaceTheme.surfaceRaised)
+                .border(1.dp, if (favoritesOnly) SpaceTheme.accent.copy(alpha = 0.7f) else SpaceTheme.border, CircleShape)
+                .clickable(onClickLabel = "Choose which songs the sky shows") { open = true },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (favoritesOnly) Icons.Rounded.Favorite else Icons.Rounded.FilterList,
+                contentDescription = if (favoritesOnly) "Showing favorites" else "Showing all songs",
+                tint = if (favoritesOnly) SpaceTheme.accent else SpaceTheme.textBody,
+                modifier = Modifier.size(21.dp)
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = SpaceTheme.surfaceCard) {
+            Text("Show", style = SpaceTheme.caption, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            listOf(false to "All songs", true to "Favorites").forEach { (fav, label) ->
+                DropdownMenuItem(
+                    text = { Text(label, style = SpaceTheme.body14, color = if (fav == favoritesOnly) SpaceTheme.accentSoft else SpaceTheme.textBody) },
+                    leadingIcon = {
+                        Icon(
+                            if (fav) Icons.Rounded.Favorite else Icons.Rounded.FilterList,
+                            contentDescription = null,
+                            tint = if (fav == favoritesOnly) SpaceTheme.accent else SpaceTheme.textLabel,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        if (fav == favoritesOnly) Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = SpaceTheme.accent, modifier = Modifier.size(18.dp))
+                    },
+                    onClick = { open = false; if (fav != favoritesOnly) onSet(fav) }
+                )
+            }
+        }
     }
 }
 
@@ -966,68 +1039,59 @@ private fun SearchField(
     focus: FocusRequester,
     modifier: Modifier
 ) {
-    Row(
-        modifier
+    // The whole pill is the text field (icon and placeholder are its decoration), so a tap anywhere on it
+    // focuses it and brings up the keyboard; only the close button keeps its own tap.
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    // "Fly to an artist" only prompts a fresh search: shown while the field is active and nothing has been
+    // typed yet. Once something was typed and deleted, the field stays empty until you start a new search.
+    var focused by remember { mutableStateOf(false) }
+    var typed by remember { mutableStateOf(false) }
+    if (query.isNotEmpty()) typed = true
+    BasicTextField(
+        value = query,
+        onValueChange = onChange,
+        singleLine = true,
+        textStyle = SpaceTheme.body14,
+        cursorBrush = SolidColor(SpaceTheme.accent),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        modifier = modifier
             .height(44.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(SpaceTheme.glass)
-            .border(1.dp, SpaceTheme.glassBorder, RoundedCornerShape(22.dp))
-            .padding(start = 14.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(Icons.Rounded.Search, contentDescription = null, tint = SpaceTheme.textMuted, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(8.dp))
-        Box(Modifier.weight(1f)) {
-            if (query.isEmpty()) Text("Fly to an artist", style = SpaceTheme.body14, color = SpaceTheme.textFaint)
-            BasicTextField(
-                value = query,
-                onValueChange = onChange,
-                singleLine = true,
-                textStyle = SpaceTheme.body14,
-                cursorBrush = SolidColor(SpaceTheme.accent),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus)
-            )
-        }
-        Box(
-            Modifier.size(36.dp).clip(CircleShape).clickable(onClickLabel = "Close search") { onClose() },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = SpaceTheme.textMuted, modifier = Modifier.size(18.dp))
-        }
-    }
-}
-
-@Composable
-private fun SuggestionsPanel(ui: SkyUiState, data: SkyData, modifier: Modifier, onPick: (SkyConstellation) -> Unit) {
-    Column(
-        modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(SpaceTheme.glass)
-            .border(1.dp, SpaceTheme.glassBorder, RoundedCornerShape(18.dp))
-            .padding(8.dp)
-    ) {
-        Text(ui.status, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = SpaceTheme.accentSoft, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-        val single = ui.matches.size == 1
-        ui.matches.take(4).forEach { c ->
-            val dot = SpaceTheme.textLabel
+            .focusRequester(focus)
+            .onFocusChanged { f ->
+                if (f.isFocused && !focused) typed = query.isNotEmpty()
+                focused = f.isFocused
+            },
+        decorationBox = { innerTextField ->
             Row(
                 Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (single) SpaceTheme.accent.copy(alpha = 0.14f) else Color.Transparent)
-                    .clickable { onPick(c) }
-                    .padding(horizontal = 8.dp),
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(SpaceTheme.glass)
+                    .border(1.dp, SpaceTheme.glassBorder, RoundedCornerShape(22.dp))
+                    .padding(start = 14.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
-                Spacer(Modifier.width(10.dp))
-                Text(c.name, style = SpaceTheme.body14, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${c.albums.size} album${if (c.albums.size == 1) "" else "s"}", style = SpaceTheme.meta12)
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = SpaceTheme.textMuted, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty() && focused && !typed) Text("Fly to an artist", style = SpaceTheme.body14, color = SpaceTheme.textFaint, maxLines = 1)
+                    innerTextField()
+                }
+                Box(
+                    Modifier.size(36.dp).clip(CircleShape).clickable(onClickLabel = "Close search") {
+                        // Leave the field: no cursor, keyboard down, then clear / close
+                        focusManager.clearFocus(force = true)
+                        keyboard?.hide()
+                        onClose()
+                    },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = SpaceTheme.textMuted, modifier = Modifier.size(18.dp))
+                }
             }
         }
-    }
+    )
 }
 
 // =============================================================================================

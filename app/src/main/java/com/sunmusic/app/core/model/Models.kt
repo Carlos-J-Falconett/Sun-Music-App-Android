@@ -141,7 +141,7 @@ data class Track(
         )
 
         private val PLACEHOLDER_GENRES = setOf(
-            "", "unknown", "other", "none", "n/a", "misc", "general", "genre", "undefined", "-"
+            "", "unknown", "unknown genre", "other", "none", "n/a", "misc", "general", "genre", "undefined", "-", "music", "musica", "música"
         )
 
         fun isValidGenreTag(value: String?): Boolean {
@@ -149,6 +149,9 @@ data class Track(
             val normalized = value.trim().lowercase()
             return normalized.isNotEmpty() && normalized !in PLACEHOLDER_GENRES
         }
+
+        fun isValidLanguageTag(value: String?): Boolean =
+            com.sunmusic.app.core.metadata.MetadataTextAnalyzer.normalizeLanguageLabel(value) != null
 
         fun resolveEffectiveGenre(
             genreOverride: String?,
@@ -166,9 +169,9 @@ data class Track(
             serverLanguage: String?,
             detectedLanguage: String?
         ): String {
-            languageOverride?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-            serverLanguage?.trim()?.takeIf { isValidGenreTag(it) }?.let { return it }
-            detectedLanguage?.trim()?.takeIf { isValidGenreTag(it) }?.let { return it }
+            com.sunmusic.app.core.metadata.MetadataTextAnalyzer.normalizeLanguageLabel(languageOverride)?.let { return it }
+            com.sunmusic.app.core.metadata.MetadataTextAnalyzer.normalizeLanguageLabel(serverLanguage)?.let { return it }
+            com.sunmusic.app.core.metadata.MetadataTextAnalyzer.normalizeLanguageLabel(detectedLanguage)?.let { return it }
             return "Unknown"
         }
     }
@@ -289,7 +292,18 @@ data class ListenSession(
     val durationHeardMs: Long,
     val trackDurationMs: Long,
     val qualifiedPlay: Boolean
-)
+) {
+    /**
+     * Only sessions where the user listened for strictly more than half of the song's duration
+     * count toward stats (falling back to [qualifiedPlay] only if legacy track duration is missing).
+     */
+    val countsForStats: Boolean
+        get() = if (trackDurationMs > 0L) {
+            durationHeardMs > trackDurationMs / 2L
+        } else {
+            qualifiedPlay
+        }
+}
 
 data class LyricWord(
     val text: String,
@@ -444,6 +458,32 @@ enum class ArtworkColorMode(val label: String) {
     COVER_ART("Cover art")
 }
 
+enum class SpaceCollectionStyle(val label: String, val description: String) {
+    STELLAR_OBSERVATORY(
+        "Stellar observatory",
+        "Telescope lenses for playlists, stellar objects by genre (asteroids, meteors, pulsars…), Voyager golden records for languages"
+    ),
+    PLANETS(
+        "Planets",
+        "Gas giants, ringed worlds and rocky globes"
+    )
+}
+
+enum class SpaceStatsBackground(val label: String, val description: String) {
+    GALAXY(
+        "Spiral galaxy",
+        "Monochrome ink-and-grain spiral galaxy (classic)"
+    ),
+    STAR_TRAILS(
+        "Star trails",
+        "Long-exposure circumpolar star arcs sweeping around the celestial pole"
+    ),
+    LIGHT_SPEED(
+        "Light speed",
+        "Warp-speed starlight streaks radiating outward from a deep-space vanishing point"
+    )
+}
+
 data class AppSettings(
     val appearanceMode: AppearanceMode = AppearanceMode.AUTOMATIC,
     val backgroundStyle: BackgroundStyle = BackgroundStyle.SOLID,
@@ -465,6 +505,16 @@ data class AppSettings(
     val constellationLibrary: Boolean = false,
     // Constellation album view: song names next to each planet (true) or as a song list beside the system (false)
     val constellationSongNamesOnPlanets: Boolean = false,
+    /** Constellation library shows only artists / albums / songs that are favorited. */
+    val constellationFavoritesOnly: Boolean = false,
+    /** Constellation library shows the A–Z letter index on the left edge. */
+    val constellationLetterIndex: Boolean = true,
+    /** Constellation Playlists tab: visual style for playlists, genres, and languages. */
+    val constellationCollectionStyle: SpaceCollectionStyle = SpaceCollectionStyle.STELLAR_OBSERVATORY,
+    /** Constellation Playlists tab: astronomy science book background and specimen-description song view. */
+    val constellationScienceBookPlaylists: Boolean = true,
+    /** Constellation Stats tab: space background style. */
+    val constellationStatsBackground: SpaceStatsBackground = SpaceStatsBackground.GALAXY,
     // Library (Shelf and the Constellation sky): also show server songs that are only streamable (true),
     // or only songs downloaded to this device (false)
     val libraryIncludesStreamable: Boolean = true,
@@ -474,5 +524,7 @@ data class AppSettings(
     val visualizerColorMode: ArtworkColorMode = ArtworkColorMode.DEFAULT,
     val nowPlayingTimeBarColorMode: ArtworkColorMode = ArtworkColorMode.DEFAULT,
     // Shuffle, repeat, playlist, panel tabs and dismiss; the favorite heart keeps its own colours
-    val nowPlayingButtonColorMode: ArtworkColorMode = ArtworkColorMode.DEFAULT
+    val nowPlayingButtonColorMode: ArtworkColorMode = ArtworkColorMode.DEFAULT,
+    // Optional user-supplied Last.fm API key for richer subgenre and tag metadata lookups
+    val lastFmApiKey: String = ""
 )

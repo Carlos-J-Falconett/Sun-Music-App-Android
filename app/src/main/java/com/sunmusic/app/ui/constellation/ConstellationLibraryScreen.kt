@@ -96,7 +96,13 @@ fun ConstellationLibraryScreen(
     onOpenAlbumPage: (AlbumGroup) -> Unit,
     onOpenArtistPage: (String) -> Unit,
     onShuffleAll: () -> Unit = {},
-    onHideArtist: (String) -> Unit = {}
+    onHideArtist: (String) -> Unit = {},
+    /** Show only favorited songs (and the albums / artists that have them). */
+    favoritesOnly: Boolean = false,
+    onSetFavoritesOnly: (Boolean) -> Unit = {},
+    showLetterIndex: Boolean = true,
+    artistShapeOverrides: Map<String, String> = emptyMap(),
+    onSetArtistShape: (artistId: String, shapeWire: String?) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val systemReduced = remember {
@@ -107,31 +113,51 @@ fun ConstellationLibraryScreen(
     // ---- Data ----
     // Never flash "The sky is empty" before Room has delivered the first library snapshot.
     if (!isLibraryLoaded) {
-        Box(Modifier.fillMaxSize().background(SpaceTheme.space))
+        Box(Modifier.fillMaxSize().background(SpaceTheme.space), contentAlignment = Alignment.Center) {
+            com.sunmusic.app.ui.components.DiscLoader(
+                isLoading = true,
+                size = 56.dp,
+                color = SpaceTheme.accent,
+                entrance = com.sunmusic.app.ui.components.LoaderEntrance.Drop
+            )
+        }
         return
     }
-    val visibleArtists = remember(snapshot.artists) { SkyPreload.visibleArtists(snapshot.artists) }
+    val skyArtists = remember(snapshot.artists, favoritesOnly) { SkyPreload.skyArtists(snapshot.artists, favoritesOnly) }
+    val visibleArtists = remember(skyArtists) { SkyPreload.visibleArtists(skyArtists) }
     if (visibleArtists.isEmpty()) {
+        val noFavorites = favoritesOnly && SkyPreload.visibleArtists(snapshot.artists).isNotEmpty()
         Box(Modifier.fillMaxSize().background(SpaceTheme.space), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("The sky is empty", style = SpaceTheme.screenTitle)
+                Text(if (noFavorites) "No favorites yet" else "The sky is empty", style = SpaceTheme.screenTitle)
                 Text(
-                    "Import music in Settings and every artist will appear here as a constellation.",
+                    if (noFavorites) "Favorite songs and their artists and albums will appear here as constellations."
+                    else "Import music in Settings and every artist will appear here as a constellation.",
                     style = SpaceTheme.meta,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(24.dp)
                 )
+                if (noFavorites) {
+                    PillButton("Show all songs", null, primary = true, enabled = true, onClick = { onSetFavoritesOnly(false) })
+                }
             }
         }
         return
     }
     // The layout is prepared in the background as soon as the library loads (SunApplication warms it up),
     // so normally it is already there on the first frame; otherwise it is computed now, off the main thread.
-    val fingerprint = remember(snapshot.artists) { SkyPreload.fingerprint(snapshot.artists) }
+    val fingerprint = remember(skyArtists, artistShapeOverrides) { SkyPreload.fingerprint(skyArtists, artistShapeOverrides) }
     val latestPrepared by SkyPreload.ready.collectAsState()
-    val prepared = SkyPreload.peek(snapshot.artists) ?: latestPrepared?.takeIf { it.layout.constellations.isNotEmpty() }
+    // While a new layout computes, the previous one stands in, but only if every album it shows is still
+    // in this library / filter (never the All-songs sky with Favorites' albums, or the other way round).
+    val albumKeys = remember(visibleArtists) { visibleArtists.flatMapTo(HashSet()) { a -> a.albums.map { it.key } } }
+    val prepared = SkyPreload.peek(skyArtists, artistShapeOverrides) ?: latestPrepared?.takeIf { p ->
+        p.layout.constellations.isNotEmpty() && p.layout.constellations.all { c -> c.albums.all { it.key in albumKeys } }
+    }
     LaunchedEffect(fingerprint) {
-        if (SkyPreload.peek(snapshot.artists) == null) SkyPreload.prepare(context, snapshot.artists, artworkCache)
+        if (SkyPreload.peek(skyArtists, artistShapeOverrides) == null) {
+            SkyPreload.prepare(context, skyArtists, artworkCache, artistShapes = artistShapeOverrides)
+        }
     }
     // Albums, artists and plays are read live from the library (cheap), never from the cached layout.
     val data: SkyData? = remember(prepared, visibleArtists, sessions) {
@@ -141,7 +167,7 @@ fun ConstellationLibraryScreen(
         visibleArtists.forEach { a -> a.albums.forEach { al -> al.tracks.forEach { albumByTrack[it.id] = al.key } } }
         val albumPlays = HashMap<String, Int>()
         sessions.forEach { s ->
-            if (s.qualifiedPlay) albumByTrack[s.trackId]?.let { albumPlays[it] = (albumPlays[it] ?: 0) + 1 }
+            if (s.countsForStats) albumByTrack[s.trackId]?.let { albumPlays[it] = (albumPlays[it] ?: 0) + 1 }
         }
         SkyData(
             layout = layout,
@@ -154,7 +180,14 @@ fun ConstellationLibraryScreen(
     }
     val sky = data
     if (sky == null) {
-        Box(Modifier.fillMaxSize().background(SpaceTheme.space))
+        Box(Modifier.fillMaxSize().background(SpaceTheme.space), contentAlignment = Alignment.Center) {
+            com.sunmusic.app.ui.components.DiscLoader(
+                isLoading = true,
+                size = 56.dp,
+                color = SpaceTheme.accent,
+                entrance = com.sunmusic.app.ui.components.LoaderEntrance.Drop
+            )
+        }
         return
     }
 
@@ -204,6 +237,13 @@ fun ConstellationLibraryScreen(
         if (artistId != null && sky.constellationById[artistId] == null) {
             artistId = null; albumIndex = -1; direct = false
             skyT.snapTo(0f); albumT.snapTo(0f)
+        }
+        // Or just the album (e.g. its last favorite was un-favorited in the Favorites view).
+        val c = artistId?.let { sky.constellationById[it] }
+        if (c != null && albumIndex >= c.albums.size) {
+            if (direct) { artistId = null; direct = false; ui.hiddenAlbumKey = null; skyT.snapTo(0f) }
+            albumIndex = -1
+            albumT.snapTo(0f)
         }
     }
     if (camera.cx.isNaN()) {
@@ -526,7 +566,10 @@ fun ConstellationLibraryScreen(
                 onPlayAlbum = ::playAlbum,
                 onPlayAlbumNext = ::playAlbumNext,
                 onQueueAlbum = ::queueAlbum,
-                onOpenAlbumPage = onOpenAlbumPage
+                onOpenAlbumPage = onOpenAlbumPage,
+                favoritesOnly = favoritesOnly,
+                onSetFavoritesOnly = onSetFavoritesOnly,
+                showLetterIndex = showLetterIndex
             )
         }
 
@@ -617,6 +660,8 @@ fun ConstellationLibraryScreen(
                 onOpenAlbumPage = onOpenAlbumPage,
                 onOpenArtistPage = { onOpenArtistPage(artist?.name ?: constellation.name) },
                 onHide = { confirmHide = artist?.name ?: constellation.name },
+                shapeOverride = artistShapeOverrides[constellation.artistId],
+                onSetShape = { wire -> onSetArtistShape(constellation.artistId, wire) },
                 onTransform = { focus, drag, factor ->
                     val cur = baseArtistGeo?.view(artistPan, artistZoom)
                     if (cur == null) false else {

@@ -23,6 +23,8 @@ import com.sunmusic.app.core.model.ShelfMaterial
 import com.sunmusic.app.core.model.ShelfStyle
 import com.sunmusic.app.core.model.ShelfSortOrder
 import com.sunmusic.app.core.model.ArtworkColorMode
+import com.sunmusic.app.core.model.SpaceCollectionStyle
+import com.sunmusic.app.core.model.SpaceStatsBackground
 import com.sunmusic.app.core.model.VisualizerStyle
 import com.sunmusic.app.core.network.CellularStreamingPolicy
 import com.sunmusic.app.core.network.MediaServerConfig
@@ -34,6 +36,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 
@@ -87,6 +90,13 @@ class SettingsRepository(context: Context) {
         val PREVIEW_YEARLY_RECAP_EARLY = booleanPreferencesKey("preview_yearly_recap_early")
         val CONSTELLATION_LIBRARY = booleanPreferencesKey("constellation_library")
         val CONSTELLATION_SONG_NAMES_ON_PLANETS = booleanPreferencesKey("constellation_song_names_on_planets")
+        val CONSTELLATION_FAVORITES_ONLY = booleanPreferencesKey("constellation_favorites_only")
+        val CONSTELLATION_LETTER_INDEX = booleanPreferencesKey("constellation_letter_index")
+        val CONSTELLATION_COLLECTION_STYLE = stringPreferencesKey("constellation_collection_style")
+        val CONSTELLATION_SCIENCE_BOOK_PLAYLISTS = booleanPreferencesKey("constellation_science_book_playlists")
+        val CONSTELLATION_STATS_BACKGROUND = stringPreferencesKey("constellation_stats_background")
+        val CONSTELLATION_ARTIST_SHAPES = stringPreferencesKey("constellation_artist_shapes")
+        val LASTFM_API_KEY = stringPreferencesKey("lastfm_api_key")
         val LIBRARY_INCLUDES_STREAMABLE = booleanPreferencesKey("library_includes_streamable")
         val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
         val EQ_GAINS = stringPreferencesKey("eq_gains_db")
@@ -173,6 +183,12 @@ class SettingsRepository(context: Context) {
             previewYearlyRecapEarly = prefs[Keys.PREVIEW_YEARLY_RECAP_EARLY] ?: false,
             constellationLibrary = prefs[Keys.CONSTELLATION_LIBRARY] ?: false,
             constellationSongNamesOnPlanets = prefs[Keys.CONSTELLATION_SONG_NAMES_ON_PLANETS] ?: false,
+            constellationFavoritesOnly = prefs[Keys.CONSTELLATION_FAVORITES_ONLY] ?: false,
+            constellationLetterIndex = prefs[Keys.CONSTELLATION_LETTER_INDEX] ?: true,
+            constellationCollectionStyle = enumOrDefault(prefs[Keys.CONSTELLATION_COLLECTION_STYLE], SpaceCollectionStyle.STELLAR_OBSERVATORY),
+            constellationScienceBookPlaylists = prefs[Keys.CONSTELLATION_SCIENCE_BOOK_PLAYLISTS] ?: true,
+            constellationStatsBackground = enumOrDefault(prefs[Keys.CONSTELLATION_STATS_BACKGROUND], SpaceStatsBackground.GALAXY),
+            lastFmApiKey = prefs[Keys.LASTFM_API_KEY]?.trim().orEmpty(),
             libraryIncludesStreamable = prefs[Keys.LIBRARY_INCLUDES_STREAMABLE] ?: true,
             eqEnabled = prefs[Keys.EQ_ENABLED] ?: false,
             globalEqGainsDb = prefs[Keys.EQ_GAINS]
@@ -189,6 +205,10 @@ class SettingsRepository(context: Context) {
 
     val shelfSortOrderFlow: Flow<ShelfSortOrder> = safeSettingsData.map { prefs ->
         enumOrDefault(prefs[Keys.SHELF_SORT], ShelfSortOrder.NAME_AZ)
+    }.distinctUntilChanged()
+
+    val constellationArtistShapesFlow: Flow<Map<String, String>> = safeSettingsData.map { prefs ->
+        decodeStringMap(prefs[Keys.CONSTELLATION_ARTIST_SHAPES])
     }.distinctUntilChanged()
 
     suspend fun setAppearanceMode(mode: AppearanceMode) {
@@ -267,8 +287,55 @@ class SettingsRepository(context: Context) {
         dataStore.edit { it[Keys.LIBRARY_INCLUDES_STREAMABLE] = enabled }
     }
 
+    suspend fun setConstellationLetterIndex(enabled: Boolean) {
+        dataStore.edit { it[Keys.CONSTELLATION_LETTER_INDEX] = enabled }
+    }
+
+    suspend fun setConstellationFavoritesOnly(enabled: Boolean) {
+        dataStore.edit { it[Keys.CONSTELLATION_FAVORITES_ONLY] = enabled }
+    }
+
     suspend fun setConstellationSongNamesOnPlanets(enabled: Boolean) {
         dataStore.edit { it[Keys.CONSTELLATION_SONG_NAMES_ON_PLANETS] = enabled }
+    }
+
+    suspend fun setConstellationCollectionStyle(style: SpaceCollectionStyle) {
+        dataStore.edit { it[Keys.CONSTELLATION_COLLECTION_STYLE] = style.name }
+    }
+
+    suspend fun setConstellationScienceBookPlaylists(enabled: Boolean) {
+        dataStore.edit { it[Keys.CONSTELLATION_SCIENCE_BOOK_PLAYLISTS] = enabled }
+    }
+
+    suspend fun setConstellationStatsBackground(background: SpaceStatsBackground) {
+        dataStore.edit { it[Keys.CONSTELLATION_STATS_BACKGROUND] = background.name }
+    }
+
+    suspend fun setConstellationArtistShape(artistId: String, shapeWire: String?) {
+        val key = artistId.trim()
+        if (key.isEmpty()) return
+        dataStore.edit { prefs ->
+            val current = decodeStringMap(prefs[Keys.CONSTELLATION_ARTIST_SHAPES]).toMutableMap()
+            val clean = shapeWire?.trim().orEmpty()
+            if (clean.isEmpty()) {
+                current.remove(key)
+            } else {
+                current[key] = clean
+            }
+            if (current.isEmpty()) {
+                prefs.remove(Keys.CONSTELLATION_ARTIST_SHAPES)
+            } else {
+                prefs[Keys.CONSTELLATION_ARTIST_SHAPES] = encodeStringMap(current)
+            }
+        }
+    }
+
+    suspend fun setLastFmApiKey(apiKey: String) {
+        dataStore.edit { prefs ->
+            val trimmed = apiKey.trim()
+            if (trimmed.isEmpty()) prefs.remove(Keys.LASTFM_API_KEY)
+            else prefs[Keys.LASTFM_API_KEY] = trimmed
+        }
     }
 
     suspend fun setEqEnabled(enabled: Boolean) {
@@ -302,6 +369,11 @@ class SettingsRepository(context: Context) {
             prefs[Keys.PREVIEW_YEARLY_RECAP_EARLY] = settings.previewYearlyRecapEarly
             prefs[Keys.CONSTELLATION_LIBRARY] = settings.constellationLibrary
             prefs[Keys.CONSTELLATION_SONG_NAMES_ON_PLANETS] = settings.constellationSongNamesOnPlanets
+            prefs[Keys.CONSTELLATION_FAVORITES_ONLY] = settings.constellationFavoritesOnly
+            prefs[Keys.CONSTELLATION_LETTER_INDEX] = settings.constellationLetterIndex
+            prefs[Keys.CONSTELLATION_COLLECTION_STYLE] = settings.constellationCollectionStyle.name
+            prefs[Keys.CONSTELLATION_SCIENCE_BOOK_PLAYLISTS] = settings.constellationScienceBookPlaylists
+            prefs[Keys.CONSTELLATION_STATS_BACKGROUND] = settings.constellationStatsBackground.name
             prefs[Keys.LIBRARY_INCLUDES_STREAMABLE] = settings.libraryIncludesStreamable
             prefs[Keys.EQ_ENABLED] = settings.eqEnabled
             if (settings.globalEqGainsDb.size == 10) {
@@ -421,6 +493,24 @@ class SettingsRepository(context: Context) {
             }
         }
         return trimmed.split("|").filter { it.isNotBlank() }
+    }
+
+    private fun encodeStringMap(entries: Map<String, String>): String =
+        JSONObject().apply { entries.forEach { (k, v) -> put(k, v) } }.toString()
+
+    private fun decodeStringMap(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                obj.keys().forEach { key ->
+                    val value = obj.optString(key, "").trim()
+                    if (key.isNotBlank() && value.isNotEmpty()) {
+                        put(key, value)
+                    }
+                }
+            }
+        }.getOrDefault(emptyMap())
     }
 
     private inline fun <reified T : Enum<T>> enumOrDefault(name: String?, fallback: T): T {

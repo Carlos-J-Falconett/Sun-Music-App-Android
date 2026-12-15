@@ -32,7 +32,8 @@ internal class SkyPrepared(val fingerprint: Long, val layout: SkyLayout)
  */
 internal object SkyPreload {
     private val mutex = Mutex()
-    @Volatile private var prepared: SkyPrepared? = null
+    // The last two prepared skies, so switching between All songs and Favorites is instant both ways.
+    @Volatile private var preparedSkies: List<SkyPrepared> = emptyList()
 
     private val _ready = MutableStateFlow<SkyPrepared?>(null)
     val ready: StateFlow<SkyPrepared?> = _ready.asStateFlow()
@@ -45,20 +46,39 @@ internal object SkyPreload {
 
     fun visibleArtists(artists: List<ArtistSummary>) = artists.filter { it.albums.isNotEmpty() }
 
-    /** Cheap identity of everything the layout depends on (names, albums, song counts, years, added dates). */
-    fun fingerprint(artists: List<ArtistSummary>): Long {
+    /**
+     * The artists the sky shows. Favorites: only favorited songs, so only the albums that have one and the
+     * artists with such an album; album views then show just those songs as planets.
+     */
+    fun skyArtists(artists: List<ArtistSummary>, favoritesOnly: Boolean): List<ArtistSummary> {
+        if (!favoritesOnly) return artists
+        return artists.mapNotNull { a ->
+            val albums = a.albums.mapNotNull { al ->
+                val favs = al.tracks.filter { it.favorite }
+                if (favs.isEmpty()) null else if (favs.size == al.tracks.size) al else al.copy(tracks = favs)
+            }
+            if (albums.isEmpty()) null else a.copy(albums = albums, tracks = a.tracks.filter { it.favorite })
+        }
+    }
+
+    /** Cheap identity of everything the layout depends on (names, albums, song counts, years, added dates, custom shapes). */
+    fun fingerprint(artists: List<ArtistSummary>, artistShapes: Map<String, String> = emptyMap()): Long {
         var h = 1125899906842597L
         visibleArtists(artists).forEach { a ->
             h = 31 * h + a.name.hashCode()
+            val shape = artistShapes[SkyData.artistId(a.name)]
+            if (shape != null) {
+                h = 31 * h + shape.hashCode()
+            }
             a.albums.forEach { al -> h = 31 * h + al.key.hashCode(); h = 31 * h + al.tracks.size; h = 31 * h + (al.year ?: 0); h = 31 * h + al.latestAddedAt.hashCode() }
         }
         return h
     }
 
     /** The prepared sky for exactly this library, if it is ready (usable on the first frame). */
-    fun peek(artists: List<ArtistSummary>): SkyPrepared? {
-        val p = prepared ?: return null
-        return if (p.fingerprint == fingerprint(artists)) p else null
+    fun peek(artists: List<ArtistSummary>, artistShapes: Map<String, String> = emptyMap()): SkyPrepared? {
+        val fp = fingerprint(artists, artistShapes)
+        return preparedSkies.firstOrNull { it.fingerprint == fp }
     }
 
     suspend fun loadSavedColors(context: Context) {
@@ -77,27 +97,39 @@ internal object SkyPreload {
         }
     }
 
-    suspend fun prepare(context: Context, artists: List<ArtistSummary>, artworkCache: ArtworkCache): SkyPrepared {
+    /** [publish] false: only compute and keep the layout (warming the other filter), nothing else. */
+    suspend fun prepare(
+        context: Context,
+        artists: List<ArtistSummary>,
+        artworkCache: ArtworkCache,
+        artistShapes: Map<String, String> = emptyMap(),
+        publish: Boolean = true
+    ): SkyPrepared {
         val list = visibleArtists(artists)
-        val fp = fingerprint(artists)
+        val fp = fingerprint(artists, artistShapes)
         if (list.isEmpty()) {
             return SkyPrepared(fp, SkyLayout.EMPTY)
         }
         val result = withContext(Dispatchers.Default) {
             mutex.withLock {
-                prepared?.takeIf { it.fingerprint == fp }?.let { return@withLock it }
+                preparedSkies.firstOrNull { it.fingerprint == fp }?.let { return@withLock it }
                 val layout = SkyLayoutEngine.compute(
                     list.map { a ->
+                        val artistId = SkyData.artistId(a.name)
                         SkyArtistInput(
-                            id = SkyData.artistId(a.name),
+                            id = artistId,
                             name = a.name,
-                            albums = a.albums.map { SkyAlbumInput(it.key, it.title, it.year, it.tracks.size, it.latestAddedAt) }
+                            albums = a.albums.map { SkyAlbumInput(it.key, it.title, it.year, it.tracks.size, it.latestAddedAt) },
+                            customShape = artistShapes[artistId]
                         )
                     }
                 )
-                SkyPrepared(fp, layout).also { prepared = it }
+                SkyPrepared(fp, layout).also { p -> preparedSkies = (listOf(p) + preparedSkies).take(2) }
             }
         }
+        if (!publish) return result
+        // Most recently used first, so the other filter's sky isn't the one dropped next.
+        preparedSkies = (listOf(result) + preparedSkies.filter { it !== result }).take(2)
         _ready.value = result
         // Bake the background and warm any unsampled album colors in parallel so neither blocks the other.
         coroutineScope {
@@ -108,6 +140,8 @@ internal object SkyPreload {
     }
 
     fun colorFor(album: AlbumGroup): Color? = album.artworkKey?.let { colorByArtwork[it] }?.let { Color(it) }
+
+    fun colorForArtworkKey(artworkKey: String?): Color? = artworkKey?.let { colorByArtwork[it] }?.let { Color(it) }
 
     private fun colorsFile(context: Context) = File(context.applicationContext.filesDir, "sky_album_colors.json")
 

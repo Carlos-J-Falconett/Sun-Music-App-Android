@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -80,6 +81,9 @@ fun PlaylistsScreen(
     val colors = LocalSunColors.current
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var newPlaylistName by rememberSaveable { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val genresRowState = rememberLazyListState()
+    val languagesRowState = rememberLazyListState()
 
     val trackMap = remember(snapshot.allTracks) { snapshot.allTracks.associateBy { it.id } }
 
@@ -129,6 +133,7 @@ fun PlaylistsScreen(
             }
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -215,6 +220,7 @@ fun PlaylistsScreen(
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 12.dp)
                 )
                 LazyRow(
+                    state = genresRowState,
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
@@ -238,6 +244,7 @@ fun PlaylistsScreen(
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 26.dp, bottom = 12.dp)
                 )
                 LazyRow(
+                    state = languagesRowState,
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(20.dp)
                 ) {

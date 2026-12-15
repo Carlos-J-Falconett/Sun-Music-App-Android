@@ -823,14 +823,13 @@ class LibraryImporter(
     }
 
     private fun detectLanguageHeuristic(title: String, artist: String, album: String): String? {
-        val sample = "$title $artist $album".lowercase()
-        return when {
-            sample.any { it in '\u3040'..'\u30FF' } -> "Japanese"
-            sample.any { it in '\uAC00'..'\uD7AF' } -> "Korean"
-            sample.any { it in '\u4E00'..'\u9FFF' } -> "Chinese"
-            sample.any { it in "àâçèêëîïôùûÿœæ" } -> "French"
-            sample.any { it in "áéíóúñ¿¡" } -> "Spanish"
-            else -> null
-        }
+        // Only assign an initial language on import when the title/album uses an unambiguous
+        // non-Latin script (Kana, Hangul, Devanagari, Arabic, Cyrillic, Thai, etc.).
+        // Latin diacritics and Kanji-only CJK are intentionally left null so the full enrichment
+        // engine (lyrics + MusicBrainz + ML Kit + regional genres) resolves them without false guesses.
+        return com.sunmusic.app.core.metadata.MetadataTextAnalyzer.detectLanguageFromScript(
+            "$title $album",
+            allowAmbiguousCjk = false
+        )
     }
 }

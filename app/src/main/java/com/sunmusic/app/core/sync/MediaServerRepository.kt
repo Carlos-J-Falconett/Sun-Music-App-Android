@@ -341,7 +341,8 @@ class MediaServerRepository(
                         ?.takeIf { !it.startsWith("Server/") || it.contains("/${config.libraryQuality.wireValue}/") }
 
                     val serverHasValidGenre = Track.isValidGenreTag(remote.genre)
-                    val cleanServerLanguage = remote.language?.trim()?.takeIf { Track.isValidGenreTag(it) }
+                    val cleanServerLanguage = com.sunmusic.app.core.metadata.MetadataTextAnalyzer
+                        .normalizeLanguageLabel(remote.language)
 
                     val prevEffectiveGenre = existingTrack?.let {
                         Track.resolveEffectiveGenre(it.genreOverride, it.genre, it.autoGenre)
@@ -436,7 +437,10 @@ class MediaServerRepository(
                     val lyricsKey = remote.songId.ifBlank { stableTrackId }
                     if (remote.hasLyrics) {
                         val cachedLyrics = metaDao.getCachedLyrics(lyricsKey)
-                        if (cachedLyrics == null || (remote.lyricsHash != null && cachedLyrics.contentHash != remote.lyricsHash)) {
+                        if (cachedLyrics == null ||
+                            cachedLyrics.sourceName != LyricsRepository.SOURCE_MEDIA_SERVER ||
+                            (remote.lyricsHash != null && cachedLyrics.contentHash != remote.lyricsHash)
+                        ) {
                             val lrcText = client.fetchLyrics(config, secret, remote.itemId)
                             if (!lrcText.isNullOrBlank()) {
                                 val parsed = EnhancedLrcParser.parse(lrcText)

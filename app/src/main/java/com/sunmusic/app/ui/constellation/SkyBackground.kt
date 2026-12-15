@@ -29,26 +29,34 @@ object SkyBackground {
     const val BAKE_SCALE = 0.6f
 
     private val lock = Any()
-    @Volatile private var cached: Pair<Int, ImageBitmap>? = null
+    // The last baked image with the world size it covers. A smaller sky (e.g. Favorites) reuses it, cropped,
+    // so switching filters never bakes a second big bitmap.
+    private class Baked(val w: Int, val h: Int, val image: ImageBitmap)
+    @Volatile private var cached: Baked? = null
 
     /** Drops the baked library background; it is baked again the next time the sky opens. */
     fun trimMemory() { cached = null }
 
-    fun peek(worldW: Float, worldH: Float): ImageBitmap? {
-        val key = (worldW.toInt() shl 12) xor worldH.toInt()
-        return cached?.takeIf { it.first == key }?.second
-    }
+    private fun Baked.covers(worldW: Float, worldH: Float) = w >= worldW.toInt() && h >= worldH.toInt()
+
+    /** Image covering at least this world size; draw only its top-left world-size part (see [srcSizeFor]). */
+    fun peek(worldW: Float, worldH: Float): ImageBitmap? = cached?.takeIf { it.covers(worldW, worldH) }?.image
 
     fun bake(worldW: Float, worldH: Float): ImageBitmap {
-        val key = (worldW.toInt() shl 12) xor worldH.toInt()
-        cached?.let { if (it.first == key) return it.second }
+        cached?.let { if (it.covers(worldW, worldH)) return it.image }
         synchronized(lock) {
-            cached?.let { if (it.first == key) return it.second }
+            cached?.let { if (it.covers(worldW, worldH)) return it.image }
             val img = render(worldW, worldH).asImageBitmap()
-            cached = key to img
+            cached = Baked(worldW.toInt(), worldH.toInt(), img)
             return img
         }
     }
+
+    /** The part of [image] that belongs to a world of this size. */
+    fun srcSizeFor(image: ImageBitmap, worldW: Float, worldH: Float) = androidx.compose.ui.unit.IntSize(
+        (worldW * BAKE_SCALE).toInt().coerceIn(1, image.width),
+        (worldH * BAKE_SCALE).toInt().coerceIn(1, image.height)
+    )
 
     private fun render(worldW: Float, worldH: Float): Bitmap {
         val s = BAKE_SCALE

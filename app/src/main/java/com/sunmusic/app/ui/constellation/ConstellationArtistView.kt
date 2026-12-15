@@ -29,8 +29,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,11 +40,18 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
@@ -77,6 +86,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.sunmusic.app.core.files.ArtworkCache
 import com.sunmusic.app.core.model.AlbumGroup
 import com.sunmusic.app.core.model.ArtistSummary
@@ -126,8 +137,10 @@ internal data class ArtistGeometry(
     private fun limits(z: Float): Pair<Offset, Offset> {
         val b = base ?: return Offset.Zero to Offset.Zero
         val o = b.origin
-        val l = o.x + (b.content[0] - o.x) * z; val r = o.x + (b.content[2] - o.x) * z
-        val t = o.y + (b.content[1] - o.y) * z; val bt = o.y + (b.content[3] - o.y) * z
+        val l = if (z == 1f) b.content[0] else o.x + (b.content[0] - o.x) * z
+        val r = if (z == 1f) b.content[2] else o.x + (b.content[2] - o.x) * z
+        val t = if (z == 1f) b.content[1] else o.y + (b.content[1] - o.y) * z
+        val bt = if (z == 1f) b.content[3] else o.y + (b.content[3] - o.y) * z
         fun range(lo: Float, hi: Float, vLo: Float, vHi: Float): Pair<Float, Float> =
             if (lo >= vLo && hi <= vHi) 0f to 0f
             else minOf(0f, vHi - 24f - hi) to maxOf(0f, vLo + 24f - lo)
@@ -325,6 +338,8 @@ internal fun ConstellationArtistView(
     onOpenAlbumPage: (AlbumGroup) -> Unit,
     onOpenArtistPage: () -> Unit,
     onHide: () -> Unit = {},
+    shapeOverride: String? = null,
+    onSetShape: (String?) -> Unit = {},
     /**
      * Pinch/drag: zoom by the factor around the focus (dp) and drag by the offset (dp). Returns true when
      * the view actually changed.
@@ -338,6 +353,7 @@ internal fun ConstellationArtistView(
     val songCount = c.albums.sumOf { it.trackCount }
     val genre = artist?.tracks?.groupingBy { it.effectiveGenre }?.eachCount()?.maxByOrNull { it.value }?.key?.takeIf { it != "Unknown" }
     var quickMenu by remember { mutableStateOf<Pair<AlbumGroup, Offset>?>(null) }
+    var showShapePicker by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize()) {
         // Soft starfield behind everything
@@ -584,12 +600,57 @@ internal fun ConstellationArtistView(
                 PillButton("Shuffle", Icons.Rounded.Shuffle, primary = false, enabled = interactive, modifier = Modifier.weight(1f)) { onPlayAll(true) }
             }
 
-            Text(
-                "ALBUMS · NEWEST FIRST",
-                style = SpaceTheme.caption,
-                modifier = Modifier.padding(start = 16.dp, top = (geometry.boxTop - 28f).dp)
-                    .graphicsLayer { alpha = flight().linesAlpha }
-            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = (geometry.boxTop - 30f).dp)
+                    .graphicsLayer { alpha = flight().linesAlpha },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    "ALBUMS · NEWEST FIRST",
+                    style = SpaceTheme.caption
+                )
+                val activeMotif = c.motif ?: ConstellationMotifs.resolve(c.name, shapeOverride)
+                val chipLabel = activeMotif?.displayName ?: "Classic"
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (activeMotif != null) SpaceTheme.accentTint else SpaceTheme.surfaceRaised.copy(alpha = 0.8f))
+                        .border(
+                            width = 1.dp,
+                            color = if (activeMotif != null) SpaceTheme.accent.copy(alpha = 0.48f) else SpaceTheme.border,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .clickable(enabled = interactive, role = Role.Button) { showShapePicker = true }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (activeMotif != null) SpaceTheme.accent else SpaceTheme.textMuted,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = chipLabel,
+                        style = SpaceTheme.meta12.copy(
+                            color = if (activeMotif != null) SpaceTheme.accentSoft else SpaceTheme.textLabel,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        maxLines = 1
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Choose constellation shape",
+                        tint = if (activeMotif != null) SpaceTheme.accent.copy(alpha = 0.8f) else SpaceTheme.textFaint,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
             Text(
                 if (geometry.pannable) "Drag to look around · pinch to zoom · tap an album" else "Tap an album to open it · pinch to zoom",
                 style = SpaceTheme.meta12.copy(color = SpaceTheme.textFaint),
@@ -611,6 +672,264 @@ internal fun ConstellationArtistView(
                     )
                 }
             }
+
+            if (showShapePicker) {
+                ConstellationShapePickerDialog(
+                    artistName = c.name,
+                    albumCount = c.albums.size,
+                    currentOverride = shapeOverride,
+                    onSelect = { wire ->
+                        onSetShape(wire)
+                        showShapePicker = false
+                    },
+                    onDismiss = { showShapePicker = false }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConstellationShapePickerDialog(
+    artistName: String,
+    albumCount: Int,
+    currentOverride: String?,
+    onSelect: (String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val autoMotif = remember(artistName) { ConstellationMotifs.match(artistName) }
+    val isAutoSelected = currentOverride == null
+    val isProceduralSelected = currentOverride.equals(ConstellationMotifs.OVERRIDE_PROCEDURAL, ignoreCase = true)
+    val previewStarCount = if (albumCount >= 5) albumCount.coerceAtMost(SpaceConstants.MAX_SKY_STARS) else 10
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 520.dp)
+                .fillMaxHeight(0.82f)
+                .clip(RoundedCornerShape(24.dp))
+                .background(SpaceTheme.surfacePanel)
+                .border(1.dp, SpaceTheme.borderStrong, RoundedCornerShape(24.dp))
+                .padding(18.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Constellation shape",
+                        style = SpaceTheme.body15.copy(fontSize = 18.sp)
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "$artistName · $albumCount album${if (albumCount == 1) "" else "s"}",
+                        style = SpaceTheme.meta12,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(SpaceTheme.surfaceRaised)
+                        .border(1.dp, SpaceTheme.border, CircleShape)
+                        .clickable(role = Role.Button, onClick = onDismiss),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close shape picker",
+                        tint = SpaceTheme.textBody,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ShapeModeOptionCard(
+                    title = "Auto",
+                    subtitle = autoMotif?.let { "Name match · ${it.displayName}" } ?: "Name match · Classic",
+                    selected = isAutoSelected,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSelect(null) }
+                )
+                ShapeModeOptionCard(
+                    title = "Classic",
+                    subtitle = "Procedural star trail",
+                    selected = isProceduralSelected,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSelect(ConstellationMotifs.OVERRIDE_PROCEDURAL) }
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = when {
+                    albumCount < 2 -> "Artists with 1 album appear as a single star; your chosen shape forms once more albums are added."
+                    albumCount < 5 -> "Simplified to $albumCount album stars in the sky and artist view."
+                    else -> "Previewed with ${albumCount.coerceAtMost(SpaceConstants.MAX_SKY_STARS)} album stars."
+                },
+                style = SpaceTheme.meta12.copy(fontSize = 11.sp, color = SpaceTheme.textFaint)
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 132.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(ConstellationMotif.entries, key = { it.name }) { motif ->
+                    val isExplicit = currentOverride.equals(motif.name, ignoreCase = true)
+                    val isAutoActive = isAutoSelected && autoMotif == motif
+                    val highlighted = isExplicit || isAutoActive
+                    val layout = remember(motif, previewStarCount) { motif.layoutForCount(previewStarCount) }
+
+                    Column(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (highlighted) SpaceTheme.surfaceSelected else SpaceTheme.surfaceCard)
+                            .border(
+                                width = if (highlighted) 1.5.dp else 1.dp,
+                                color = when {
+                                    isExplicit -> SpaceTheme.accent
+                                    isAutoActive -> SpaceTheme.accent.copy(alpha = 0.65f)
+                                    else -> SpaceTheme.border
+                                },
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                            .clickable(role = Role.Button) { onSelect(motif.name) }
+                            .padding(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        MotifStarPreview(
+                            layout = layout,
+                            highlighted = highlighted,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(72.dp)
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = motif.displayName,
+                            style = SpaceTheme.body14.copy(
+                                color = if (highlighted) SpaceTheme.accentSoft else SpaceTheme.textPrimary,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (autoMotif == motif) "${motif.category} · Auto" else motif.category,
+                            style = SpaceTheme.meta12.copy(
+                                fontSize = 10.sp,
+                                color = if (autoMotif == motif) SpaceTheme.accent.copy(alpha = 0.85f) else SpaceTheme.textFaint
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShapeModeOptionCard(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) SpaceTheme.accentTint else SpaceTheme.surfaceCard)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) SpaceTheme.accent else SpaceTheme.border,
+                shape = RoundedCornerShape(14.dp)
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Text(
+            text = title,
+            style = SpaceTheme.body14.copy(
+                color = if (selected) SpaceTheme.accentSoft else SpaceTheme.textPrimary,
+                fontWeight = FontWeight.SemiBold
+            ),
+            maxLines = 1
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = subtitle,
+            style = SpaceTheme.meta12.copy(fontSize = 11.sp, color = SpaceTheme.textMuted),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun MotifStarPreview(
+    layout: MotifLayout,
+    highlighted: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val pad = 10.dp.toPx()
+        val availW = (size.width - pad * 2f).coerceAtLeast(1f)
+        val availH = (size.height - pad * 2f).coerceAtLeast(1f)
+        val pts = layout.points
+        if (pts.isEmpty()) return@Canvas
+
+        var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
+        var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+        pts.forEach { (x, y) ->
+            if (x < minX) minX = x; if (x > maxX) maxX = x
+            if (y < minY) minY = y; if (y > maxY) maxY = y
+        }
+        val spanW = (maxX - minX).coerceAtLeast(0.1f)
+        val spanH = (maxY - minY).coerceAtLeast(0.1f)
+        val scale = min(availW / spanW, availH / spanH)
+        val midX = (minX + maxX) / 2f
+        val midY = (minY + maxY) / 2f
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+
+        val mapped = pts.map { (x, y) ->
+            Offset(cx + (x - midX) * scale, cy + (y - midY) * scale)
+        }
+        val lineColor = if (highlighted) SpaceTheme.lineSelected.copy(alpha = 0.72f) else SpaceTheme.lineFaint.copy(alpha = 0.62f)
+        val strokeW = (if (highlighted) 1.35.dp else 1.1.dp).toPx()
+        layout.edges.forEach { (a, b) ->
+            if (a in mapped.indices && b in mapped.indices) {
+                drawLine(color = lineColor, start = mapped[a], end = mapped[b], strokeWidth = strokeW)
+            }
+        }
+        val starCore = if (highlighted) SpaceTheme.accentSoft else SpaceTheme.textPrimary
+        val starGlow = if (highlighted) SpaceTheme.accent.copy(alpha = 0.34f) else SpaceTheme.textBody.copy(alpha = 0.22f)
+        val glowR = 4.6.dp.toPx()
+        val coreR = 2.0.dp.toPx()
+        mapped.forEach { p ->
+            drawCircle(color = starGlow, radius = glowR, center = p)
+            drawCircle(color = starCore, radius = coreR, center = p)
         }
     }
 }

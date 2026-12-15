@@ -120,6 +120,25 @@ interface TrackDao {
         artworkKey: String?
     )
 
+    @Query(
+        """
+        UPDATE tracks
+        SET autoGenre = CASE WHEN :updateGenre = 1 THEN :autoGenre ELSE autoGenre END,
+            suggestedGenre = CASE WHEN :updateGenre = 1 AND :autoGenre IS NOT NULL THEN NULL ELSE suggestedGenre END,
+            language = CASE WHEN :updateLanguage = 1 THEN :language ELSE language END,
+            artworkKey = COALESCE(:artworkKey, artworkKey)
+        WHERE id = :trackId
+        """
+    )
+    suspend fun replaceAutoEnrichedMetadata(
+        trackId: String,
+        updateGenre: Boolean,
+        autoGenre: String?,
+        updateLanguage: Boolean,
+        language: String?,
+        artworkKey: String?
+    )
+
     @Query("UPDATE tracks SET eqGainsJson = :eqGainsJson WHERE id = :trackId")
     suspend fun updateTrackEq(trackId: String, eqGainsJson: String?)
 
@@ -372,6 +391,9 @@ interface LibraryMetaDao {
 
     @Query("DELETE FROM lyrics_cache WHERE trackId = :trackId")
     suspend fun deleteCachedLyrics(trackId: String)
+
+    @Query("DELETE FROM lyrics_cache WHERE sourceName = :sourceName")
+    suspend fun deleteCachedLyricsBySource(sourceName: String)
 
     @Query("SELECT * FROM playback_issues ORDER BY timestamp DESC LIMIT 100")
     fun observePlaybackIssues(): Flow<List<PlaybackIssueEntity>>

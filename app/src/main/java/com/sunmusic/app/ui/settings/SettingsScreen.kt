@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
@@ -55,6 +56,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
@@ -92,6 +94,8 @@ import com.sunmusic.app.core.model.PaperPreset
 import com.sunmusic.app.core.model.PlaybackIssue
 import com.sunmusic.app.core.model.ShelfMaterial
 import com.sunmusic.app.core.model.ShelfStyle
+import com.sunmusic.app.core.model.SpaceCollectionStyle
+import com.sunmusic.app.core.model.SpaceStatsBackground
 import com.sunmusic.app.core.model.Track
 import com.sunmusic.app.core.model.TrackSource
 import com.sunmusic.app.core.model.VisualizerStyle
@@ -103,6 +107,8 @@ import com.sunmusic.app.core.network.SunLibraryQuality
 import com.sunmusic.app.core.sync.DownloadProgressState
 import com.sunmusic.app.core.sync.MetadataSyncProgressState
 import com.sunmusic.app.ui.components.AdaptiveSections
+import com.sunmusic.app.ui.components.DiscLoader
+import com.sunmusic.app.ui.components.LoaderEntrance
 import com.sunmusic.app.ui.components.SectionColumn
 import com.sunmusic.app.ui.components.SunRootHeader
 import com.sunmusic.app.ui.theme.LocalSunColors
@@ -143,6 +149,10 @@ fun SettingsScreen(
     onSetPreviewYearlyRecapEarly: (Boolean) -> Unit = {},
     onSetConstellationLibrary: (Boolean) -> Unit = {},
     onSetConstellationSongNamesOnPlanets: (Boolean) -> Unit = {},
+    onSetConstellationLetterIndex: (Boolean) -> Unit = {},
+    onSetConstellationCollectionStyle: (SpaceCollectionStyle) -> Unit = {},
+    onSetConstellationScienceBookPlaylists: (Boolean) -> Unit = {},
+    onSetConstellationStatsBackground: (SpaceStatsBackground) -> Unit = {},
     onSetLibraryIncludesStreamable: (Boolean) -> Unit = {},
     onOpenMediaServerSetup: () -> Unit,
     onSetLibraryQuality: (SunLibraryQuality) -> Unit,
@@ -161,7 +171,9 @@ fun SettingsScreen(
     onRescanLinkedFolder: (LinkedFolder) -> Unit,
     onUnlinkFolder: (LinkedFolder) -> Unit,
     onFetchMissingMetadata: () -> Unit,
+    onRefetchAutoMetadata: () -> Unit = {},
     onCancelFetchMissingMetadata: () -> Unit = {},
+    onSetLastFmApiKey: (String) -> Unit = {},
     onRunGenreReview: () -> Unit,
     onOpenHiddenArtists: () -> Unit,
     onOpenDuplicates: () -> Unit,
@@ -174,6 +186,8 @@ fun SettingsScreen(
     val colors = LocalSunColors.current
     var showResetConfirm by remember { mutableStateOf(false) }
     var folderPendingUnlink by remember { mutableStateOf<LinkedFolder?>(null) }
+    var showLastFmKeyDialog by remember { mutableStateOf(false) }
+    var showRefetchConfirm by remember { mutableStateOf(false) }
 
     val pendingGenreCount = remember(snapshot.allTracks) {
         snapshot.allTracks.count { it.needsGenreReview }
@@ -522,6 +536,76 @@ fun SettingsScreen(
                                 checked = settings.constellationSongNamesOnPlanets,
                                 onCheckedChange = onSetConstellationSongNamesOnPlanets
                             )
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.cardBorder)
+                            SettingsToggleRow(
+                                title = "Letter index",
+                                subtitle = if (settings.constellationLetterIndex) {
+                                    "An A–Z index runs down the left edge of the sky; tap or slide along it to fly to a letter"
+                                } else {
+                                    "Hidden; search or drag the sky to find artists"
+                                },
+                                checked = settings.constellationLetterIndex,
+                                onCheckedChange = onSetConstellationLetterIndex
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.cardBorder)
+                            SettingsToggleRow(
+                                title = "Astronomy science book playlists",
+                                subtitle = if (settings.constellationScienceBookPlaylists) {
+                                    "Observatory star-atlas background with framed specimen plates and field-note song descriptions"
+                                } else {
+                                    "Classic starry nebula background with a plain song list"
+                                },
+                                checked = settings.constellationScienceBookPlaylists,
+                                onCheckedChange = onSetConstellationScienceBookPlaylists
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = colors.cardBorder)
+                            Text(
+                                "Playlists, genres & languages style",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp,
+                                color = colors.ink
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                "Choose how collections look in the Constellation Playlists tab",
+                                fontSize = 12.sp,
+                                color = colors.secondaryInk
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Column(modifier = Modifier.selectableGroup()) {
+                                SpaceCollectionStyle.entries.forEach { style ->
+                                    ShelfStyleOptionRow(
+                                        label = style.label,
+                                        description = style.description,
+                                        selected = settings.constellationCollectionStyle == style,
+                                        onClick = { onSetConstellationCollectionStyle(style) }
+                                    )
+                                }
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = colors.cardBorder)
+                            Text(
+                                "Stats background",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp,
+                                color = colors.ink
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                "Choose the space backdrop behind the Constellation Stats tab",
+                                fontSize = 12.sp,
+                                color = colors.secondaryInk
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Column(modifier = Modifier.selectableGroup()) {
+                                SpaceStatsBackground.entries.forEach { bg ->
+                                    ShelfStyleOptionRow(
+                                        label = bg.label,
+                                        description = bg.description,
+                                        selected = settings.constellationStatsBackground == bg,
+                                        onClick = { onSetConstellationStatsBackground(bg) }
+                                    )
+                                }
+                            }
                         }
                         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.cardBorder)
                         SettingsToggleRow(
@@ -572,46 +656,39 @@ fun SettingsScreen(
 
                         if (localImportProgress.isRunning) {
                             Spacer(modifier = Modifier.height(10.dp))
-                            Column(
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(colors.accentSoft.copy(alpha = 0.6f))
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Importing · ${localImportProgress.processed} scanned",
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 13.sp,
-                                            color = colors.ink
-                                        )
-                                        Text(
-                                            text = localImportProgress.currentName,
-                                            fontSize = 11.sp,
-                                            color = colors.secondaryInk,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    IconButton(onClick = onCancelLocalImport, modifier = Modifier.size(36.dp)) {
-                                        Icon(Icons.Rounded.Cancel, contentDescription = "Cancel import", tint = colors.danger)
-                                    }
-                                }
-                                LinearProgressIndicator(
+                                DiscLoader(
+                                    isLoading = true,
+                                    size = 34.dp,
                                     color = colors.accent,
-                                    trackColor = colors.segmentTrack,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(4.dp))
+                                    entrance = LoaderEntrance.Pop
                                 )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Importing · ${localImportProgress.processed} scanned",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = colors.ink
+                                    )
+                                    Text(
+                                        text = localImportProgress.currentName,
+                                        fontSize = 11.sp,
+                                        color = colors.secondaryInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(onClick = onCancelLocalImport, modifier = Modifier.size(36.dp)) {
+                                    Icon(Icons.Rounded.Cancel, contentDescription = "Cancel import", tint = colors.danger)
+                                }
                             }
                         } else if (!localImportProgress.lastSummary.isNullOrBlank()) {
                             Text(
@@ -677,11 +754,21 @@ fun SettingsScreen(
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
+                                    DiscLoader(
+                                        isLoading = true,
+                                        size = 34.dp,
+                                        color = colors.accent,
+                                        entrance = LoaderEntrance.Pop
+                                    )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Fetching metadata · ${enrichmentProgress.processed} / ${enrichmentProgress.total}",
+                                            text = if (enrichmentProgress.total > 0) {
+                                                "Fetching metadata · ${enrichmentProgress.processed} / ${enrichmentProgress.total}"
+                                            } else {
+                                                "Fetching metadata..."
+                                            },
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 13.sp,
                                             color = colors.ink
@@ -700,20 +787,20 @@ fun SettingsScreen(
                                         Icon(Icons.Rounded.Cancel, contentDescription = "Cancel metadata fetch", tint = colors.danger)
                                     }
                                 }
-                                LinearProgressIndicator(
-                                    progress = {
-                                        if (enrichmentProgress.total > 0) {
+                                if (enrichmentProgress.total > 0) {
+                                    LinearProgressIndicator(
+                                        progress = {
                                             (enrichmentProgress.processed.toFloat() / enrichmentProgress.total.toFloat())
                                                 .coerceIn(0f, 1f)
-                                        } else 0f
-                                    },
-                                    color = colors.accent,
-                                    trackColor = colors.segmentTrack,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                )
+                                        },
+                                        color = colors.accent,
+                                        trackColor = colors.segmentTrack,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                    )
+                                }
                             }
                         } else {
                             val missingSummary = buildList {
@@ -732,15 +819,36 @@ fun SettingsScreen(
                                 tint = if (missingSummary.isNotEmpty()) colors.accentInk else colors.ink,
                                 onClick = onFetchMissingMetadata
                             )
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.cardBorder)
+                            SettingsActionRow(
+                                icon = Icons.Rounded.Refresh,
+                                title = "Re-fetch auto-detected metadata",
+                                subtitle = "Re-checks auto-detected genres & languages using lyrics, ML Kit, Deezer, iTunes, MusicBrainz & Last.fm (keeps manual edits)",
+                                onClick = { showRefetchConfirm = true }
+                            )
                             if (!enrichmentProgress.lastSummary.isNullOrBlank()) {
                                 Text(
                                     text = enrichmentProgress.lastSummary,
                                     fontSize = 12.sp,
                                     color = colors.secondaryInk,
-                                    modifier = Modifier.padding(top = 4.dp)
+                                    modifier = Modifier.padding(top = 6.dp)
                                 )
                             }
                         }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.cardBorder)
+                        val hasLastFmKey = settings.lastFmApiKey.isNotBlank()
+                        SettingsActionRow(
+                            icon = Icons.Rounded.Key,
+                            title = "Last.fm API key (optional)",
+                            subtitle = if (hasLastFmKey) {
+                                "Active · using your Last.fm key for richer subgenres & tags"
+                            } else {
+                                "Optional · paste your own free Last.fm API key for deeper subgenres, or leave blank to use built-in sources"
+                            },
+                            tint = if (hasLastFmKey) colors.accentInk else colors.ink,
+                            onClick = { showLastFmKeyDialog = true }
+                        )
 
                         if (pendingGenreCount > 0) {
                             HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.cardBorder)
@@ -826,27 +934,31 @@ fun SettingsScreen(
                                 } else {
                                     backupProgress.phase.ifBlank { "Working on backup..." }
                                 }
-                                Text(
-                                    text = label,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    color = colors.ink
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    DiscLoader(
+                                        isLoading = true,
+                                        size = 34.dp,
+                                        color = colors.accent,
+                                        entrance = LoaderEntrance.Pop
+                                    )
+                                    Text(
+                                        text = label,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = colors.ink,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                                 if (backupProgress.total > 0) {
                                     LinearProgressIndicator(
                                         progress = {
                                             (backupProgress.completed.toFloat() / backupProgress.total.toFloat())
                                                 .coerceIn(0f, 1f)
                                         },
-                                        color = colors.accent,
-                                        trackColor = colors.segmentTrack,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(5.dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                    )
-                                } else {
-                                    LinearProgressIndicator(
                                         color = colors.accent,
                                         trackColor = colors.segmentTrack,
                                         modifier = Modifier
@@ -981,27 +1093,31 @@ fun SettingsScreen(
                                     } else {
                                         metadataSyncProgress.phase.ifBlank { "Syncing server catalog..." }
                                     }
-                                    Text(
-                                        text = label,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
-                                        color = colors.ink
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        DiscLoader(
+                                            isLoading = true,
+                                            size = 34.dp,
+                                            color = colors.accent,
+                                            entrance = LoaderEntrance.Pop
+                                        )
+                                        Text(
+                                            text = label,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = colors.ink,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                     if (metadataSyncProgress.total > 0) {
                                         LinearProgressIndicator(
                                             progress = {
                                                 (metadataSyncProgress.completed.toFloat() / metadataSyncProgress.total.toFloat())
                                                     .coerceIn(0f, 1f)
                                             },
-                                            color = colors.accent,
-                                            trackColor = colors.segmentTrack,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(5.dp)
-                                                .clip(RoundedCornerShape(4.dp))
-                                        )
-                                    } else {
-                                        LinearProgressIndicator(
                                             color = colors.accent,
                                             trackColor = colors.segmentTrack,
                                             modifier = Modifier
@@ -1033,8 +1149,14 @@ fun SettingsScreen(
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
+                                        DiscLoader(
+                                            isLoading = true,
+                                            size = 34.dp,
+                                            color = colors.accent,
+                                            entrance = LoaderEntrance.Pop
+                                        )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = "Downloading ${downloadProgress.completed} / ${downloadProgress.total}",
@@ -1133,6 +1255,87 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { folderPendingUnlink = null }) {
+                    Text("Cancel", color = colors.secondaryInk)
+                }
+            }
+        )
+    }
+
+    if (showLastFmKeyDialog) {
+        var draftKey by remember(settings.lastFmApiKey) { mutableStateOf(settings.lastFmApiKey) }
+        AlertDialog(
+            onDismissRequest = { showLastFmKeyDialog = false },
+            containerColor = colors.card,
+            title = { Text("Last.fm API key", color = colors.ink, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Optional. Create your own free API key at last.fm/api/account/create and paste it here for richer community subgenres. Leave blank to use the built-in keyless sources (LRCLIB, ML Kit, Deezer, iTunes & MusicBrainz).",
+                        fontSize = 13.sp,
+                        color = colors.secondaryInk
+                    )
+                    OutlinedTextField(
+                        value = draftKey,
+                        onValueChange = { draftKey = it },
+                        placeholder = { Text("32-character API key") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onSetLastFmApiKey(draftKey.trim())
+                        showLastFmKeyDialog = false
+                    }
+                ) {
+                    Text("Save", color = colors.accentInk, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (settings.lastFmApiKey.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                onSetLastFmApiKey("")
+                                showLastFmKeyDialog = false
+                            }
+                        ) {
+                            Text("Clear", color = colors.danger)
+                        }
+                    }
+                    TextButton(onClick = { showLastFmKeyDialog = false }) {
+                        Text("Cancel", color = colors.secondaryInk)
+                    }
+                }
+            }
+        )
+    }
+
+    if (showRefetchConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRefetchConfirm = false },
+            containerColor = colors.card,
+            title = { Text("Re-fetch auto-detected metadata?", color = colors.ink, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Sun will re-check auto-detected genres and languages across your library using the upgraded pipeline. Any manual edits you made and valid embedded file tags will stay untouched.",
+                    color = colors.secondaryInk
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRefetchConfirm = false
+                        onRefetchAutoMetadata()
+                    }
+                ) {
+                    Text("Re-fetch", color = colors.accentInk, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRefetchConfirm = false }) {
                     Text("Cancel", color = colors.secondaryInk)
                 }
             }

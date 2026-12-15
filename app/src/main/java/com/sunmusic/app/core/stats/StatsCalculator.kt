@@ -2,6 +2,7 @@ package com.sunmusic.app.core.stats
 
 import com.sunmusic.app.core.model.ListenSession
 import com.sunmusic.app.core.model.StatsTimeframe
+import com.sunmusic.app.core.model.Track
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -49,7 +50,7 @@ data class StatsSummary(
 object StatsCalculator {
 
     private fun isActiveListeningSession(session: ListenSession): Boolean =
-        session.qualifiedPlay || session.durationHeardMs.coerceAtLeast(0L) >= 30_000L
+        session.countsForStats
 
     private fun pickDisplayLabel(labels: List<String>): String {
         val counts = labels.groupingBy { it }.eachCount()
@@ -76,9 +77,9 @@ object StatsCalculator {
         val cutoffMillis = nowMillis - timeframe.days * 86_400_000L
         val nonFutureSessions = sessions.filter { it.startedAt <= nowMillis }
         val filtered = nonFutureSessions.filter { it.startedAt in cutoffMillis..nowMillis }
-        val qualified = filtered.filter { it.qualifiedPlay }
+        val qualified = filtered.filter { it.countsForStats }
 
-        val totalMs = filtered.sumOf { it.durationHeardMs.coerceAtLeast(0L) }
+        val totalMs = qualified.sumOf { it.durationHeardMs.coerceAtLeast(0L) }
         val totalMinutes = ((totalMs + 30_000L) / 60_000L).toInt()
         val songsPlayed = qualified.size
 
@@ -114,17 +115,19 @@ object StatsCalculator {
                     .thenBy { it.name }
             )
 
-        // Top genres (using snapshotted effectiveGenre, case-insensitive grouping)
-        val topGenres = qualified
-            .groupBy { it.effectiveGenre.trim().ifEmpty { "Unknown" }.lowercase() }
+        // Top genres (using valid snapshotted effectiveGenre, case-insensitive grouping; unknown genres omitted)
+        val knownGenreSessions = qualified.filter { Track.isValidGenreTag(it.effectiveGenre) }
+        val knownGenreTotalFloat = knownGenreSessions.size.coerceAtLeast(1).toFloat()
+        val topGenres = knownGenreSessions
+            .groupBy { it.effectiveGenre.trim().lowercase() }
             .values
             .map { list ->
-                val displayName = pickDisplayLabel(list.map { it.effectiveGenre.trim().ifEmpty { "Unknown" } })
+                val displayName = pickDisplayLabel(list.map { it.effectiveGenre.trim() })
                 RankedStat(
                     name = displayName,
                     playCount = list.size,
                     totalDurationMs = list.sumOf { it.durationHeardMs.coerceAtLeast(0L) },
-                    sharePercent = ((list.size / totalPlaysFloat) * 100f).toInt().coerceIn(0, 100)
+                    sharePercent = ((list.size / knownGenreTotalFloat) * 100f).toInt().coerceIn(0, 100)
                 )
             }
             .sortedWith(
@@ -209,7 +212,7 @@ object StatsCalculator {
             heatmapColumns = totalCols,
             heatmapMonthLabels = monthLabels,
             listeningDaysGrid = grid,
-            recentSessions = nonFutureSessions.sortedByDescending { it.startedAt }.take(25)
+            recentSessions = nonFutureSessions.filter { it.countsForStats }.sortedByDescending { it.startedAt }.take(25)
         )
     }
 

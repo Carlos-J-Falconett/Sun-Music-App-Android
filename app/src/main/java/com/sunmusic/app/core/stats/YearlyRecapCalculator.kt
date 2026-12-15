@@ -53,7 +53,7 @@ data class YearlyRecap(
 object YearlyRecapCalculator {
 
     private fun isActiveListeningSession(session: ListenSession): Boolean =
-        session.qualifiedPlay || session.durationHeardMs.coerceAtLeast(0L) >= 30_000L
+        session.countsForStats
 
     fun isYearUnlocked(
         year: Int,
@@ -92,10 +92,10 @@ object YearlyRecapCalculator {
         val yearSessions = sessions.filter { s ->
             s.startedAt <= nowMillis && Instant.ofEpochMilli(s.startedAt).atZone(zoneId).year == year
         }
-        val qualified = yearSessions.filter { it.qualifiedPlay }
-        val totalMs = yearSessions.sumOf { it.durationHeardMs.coerceAtLeast(0L) }
+        val qualified = yearSessions.filter { it.countsForStats }
+        val totalMs = qualified.sumOf { it.durationHeardMs.coerceAtLeast(0L) }
         val totalMinutes = ((totalMs + 30_000L) / 60_000L).toInt()
-        if (qualified.isEmpty() && totalMinutes == 0) return null
+        if (qualified.isEmpty()) return null
 
         // Build lookup maps for artwork resolution so top artists, tracks, and albums carry artwork keys
         val trackById = tracks.associateBy { it.id }
@@ -134,7 +134,7 @@ object YearlyRecapCalculator {
                 val zoned = Instant.ofEpochMilli(s.startedAt).atZone(zoneId)
                 val date = zoned.toLocalDate()
                 activeDates += date
-                if (s.qualifiedPlay) {
+                if (s.countsForStats) {
                     playsByMonth[date.monthValue]++
                     playsByDay[date] = (playsByDay[date] ?: 0) + 1
                 }
@@ -479,7 +479,7 @@ object YearlyRecapJsonCodec {
             topArtists = decodeEntries(obj.optJSONArray("topArtists")),
             topTracks = decodeEntries(obj.optJSONArray("topTracks")),
             topAlbums = decodeEntries(obj.optJSONArray("topAlbums")),
-            topGenres = decodeEntries(obj.optJSONArray("topGenres"))
+            topGenres = decodeEntries(obj.optJSONArray("topGenres")).filter { Track.isValidGenreTag(it.name) }
         )
     }
 

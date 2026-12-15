@@ -43,6 +43,8 @@ import com.sunmusic.app.core.lyrics.EnhancedLrcParser
 import com.sunmusic.app.core.model.LyricLine
 import com.sunmusic.app.core.model.LyricWord
 import com.sunmusic.app.core.model.LyricsDocument
+import com.sunmusic.app.ui.components.DiscLoader
+import com.sunmusic.app.ui.components.LoaderEntrance
 import com.sunmusic.app.ui.theme.LocalSunColors
 import com.sunmusic.app.ui.theme.SunMonoMicroStyle
 import kotlinx.coroutines.delay
@@ -154,12 +156,23 @@ fun LyricsPanel(
                     .fillMaxWidth(),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = "Loading lyrics...",
-                    color = colors.secondaryInk,
-                    textAlign = TextAlign.Center,
-                    fontSize = 14.sp
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    DiscLoader(
+                        isLoading = true,
+                        size = 48.dp,
+                        color = colors.accent,
+                        entrance = LoaderEntrance.Drop
+                    )
+                    Text(
+                        text = "Loading lyrics...",
+                        color = colors.secondaryInk,
+                        textAlign = TextAlign.Center,
+                        fontSize = 14.sp
+                    )
+                }
             }
         } else if (lyrics == null || lyrics.lines.isEmpty()) {
             Box(
@@ -169,7 +182,7 @@ fun LyricsPanel(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "No lyrics found for this track.\nLyrics load automatically from embedded audio tags, local .lrc files, or online lookup.",
+                    text = "No lyrics found for this track.\nLyrics load automatically from your media server, embedded audio tags, or local .lrc files.",
                     color = colors.secondaryInk,
                     textAlign = TextAlign.Center,
                     fontSize = 14.sp,

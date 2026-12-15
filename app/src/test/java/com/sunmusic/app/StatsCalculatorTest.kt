@@ -74,4 +74,48 @@ class StatsCalculatorTest {
         assertEquals(1, summary.listeningDaysGrid.first { it.date == LocalDate.of(2026, 11, 10) }.playCount)
         assertEquals(1, summary.listeningDaysGrid.first { it.date == LocalDate.of(2026, 11, 24) }.playCount)
     }
+
+    @Test
+    fun excludesUnknownAndPlaceholderGenresFromTopGenres() {
+        val now = 1_760_000_000_000L
+        val sessions = listOf(
+            ListenSession("u1", "t1", "A", "Art", "Alb", "Unknown", now - 40_000, now, 120_000, 120_000, true),
+            ListenSession("u2", "t2", "B", "Art", "Alb", "Unknown Genre", now - 30_000, now, 120_000, 120_000, true),
+            ListenSession("u3", "t3", "C", "Art", "Alb", "", now - 20_000, now, 120_000, 120_000, true),
+            ListenSession("k1", "t4", "D", "Art", "Alb", "Rock", now - 10_000, now, 120_000, 120_000, true)
+        )
+        val summary = StatsCalculator.compute(
+            sessions = sessions,
+            timeframe = StatsTimeframe.WEEK,
+            nowMillis = now,
+            zoneId = ZoneOffset.UTC
+        )
+        assertEquals(4, summary.songsPlayed)
+        assertEquals(listOf("Rock"), summary.topGenres.map { it.name })
+        assertEquals(100, summary.topGenres.first().sharePercent)
+    }
+
+    @Test
+    fun onlySongsListenedForMoreThanHalfDurationCountTowardStats() {
+        val now = 1_760_000_000_000L
+        val sessions = listOf(
+            // 45s of a 4-minute song (18.75%): must NOT count even if legacy qualifiedPlay was true
+            ListenSession("short", "t1", "Skipped Early", "Artist A", "Alb", "Rock", now - 40_000, now, 45_000, 240_000, true),
+            // Exact half (90s of 180s = 50.0%): must NOT count (requires strictly more than half)
+            ListenSession("half", "t2", "Exact Half", "Artist B", "Alb", "Jazz", now - 30_000, now, 90_000, 180_000, true),
+            // More than half (91s of 180s = 50.6%): MUST count
+            ListenSession("over", "t3", "Past Half", "Artist C", "Alb", "Pop", now - 20_000, now, 91_000, 180_000, true)
+        )
+        val summary = StatsCalculator.compute(
+            sessions = sessions,
+            timeframe = StatsTimeframe.WEEK,
+            nowMillis = now,
+            zoneId = ZoneOffset.UTC
+        )
+        assertEquals(1, summary.songsPlayed)
+        assertEquals(2, summary.totalMinutes) // 91s rounds to 2m; skipped 45s and 90s excluded
+        assertEquals("Artist C", summary.topArtist?.name)
+        assertEquals(listOf("Pop"), summary.topGenres.map { it.name })
+        assertEquals(listOf("Past Half"), summary.recentSessions.map { it.trackTitle })
+    }
 }

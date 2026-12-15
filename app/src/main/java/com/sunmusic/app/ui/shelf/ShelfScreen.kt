@@ -222,7 +222,22 @@ fun ShelfScreen(
             }
 
             if (snapshot.visibleTracks.isEmpty()) {
-                if (!isLibraryLoaded) return@BoxWithConstraints
+                if (!isLibraryLoaded) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = bottomPaddingDp.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        com.sunmusic.app.ui.components.DiscLoader(
+                            isLoading = true,
+                            size = 56.dp,
+                            color = colors.accent,
+                            entrance = com.sunmusic.app.ui.components.LoaderEntrance.Drop
+                        )
+                    }
+                    return@BoxWithConstraints
+                }
                 EmptyShelfState(
                     onImportMusic = onImportMusic,
                     onLoadDemoLibrary = onLoadDemoLibrary,

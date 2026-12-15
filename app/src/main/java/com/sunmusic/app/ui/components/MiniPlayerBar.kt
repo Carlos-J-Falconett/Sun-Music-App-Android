@@ -233,16 +233,25 @@ fun MiniPlayerBar(
                     .clickable(role = Role.Button, onClick = onTogglePlayPause),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (playbackState.isPlaying || playbackState.heldByCall) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = when {
-                        playbackState.heldByCall -> "Don't resume after the call"
-                        playbackState.isPlaying -> "Pause"
-                        else -> "Play"
-                    },
-                    tint = colors.accentTextDark,
-                    modifier = Modifier.size(if (compact) 23.dp else 26.dp)
-                )
+                if (playbackState.isBuffering) {
+                    DiscLoader(
+                        isLoading = true,
+                        size = if (compact) 26.dp else 30.dp,
+                        color = colors.accentTextDark,
+                        entrance = LoaderEntrance.Pop
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (playbackState.isPlaying || playbackState.heldByCall) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = when {
+                            playbackState.heldByCall -> "Don't resume after the call"
+                            playbackState.isPlaying -> "Pause"
+                            else -> "Play"
+                        },
+                        tint = colors.accentTextDark,
+                        modifier = Modifier.size(if (compact) 23.dp else 26.dp)
+                    )
+                }
             }
 
             IconButton(
@@ -457,16 +466,25 @@ fun VerticalMiniPlayerRail(
                             .clickable(role = Role.Button, onClick = onTogglePlayPause),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = if (playbackState.isPlaying || playbackState.heldByCall) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = when {
-                                playbackState.heldByCall -> "Don't resume after the call"
-                                playbackState.isPlaying -> "Pause"
-                                else -> "Play"
-                            },
-                            tint = colors.accentTextDark,
-                            modifier = Modifier.size(playIconSize)
-                        )
+                        if (playbackState.isBuffering) {
+                            DiscLoader(
+                                isLoading = true,
+                                size = if (isShort) 24.dp else 28.dp,
+                                color = colors.accentTextDark,
+                                entrance = LoaderEntrance.Pop
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (playbackState.isPlaying || playbackState.heldByCall) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = when {
+                                    playbackState.heldByCall -> "Don't resume after the call"
+                                    playbackState.isPlaying -> "Pause"
+                                    else -> "Play"
+                                },
+                                tint = colors.accentTextDark,
+                                modifier = Modifier.size(playIconSize)
+                            )
+                        }
                     }
 
                     IconButton(
@@ -596,16 +614,25 @@ private fun SpaceMiniPlayerBar(
                 .clickable(role = Role.Button, onClick = onTogglePlayPause),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = if (playbackState.isPlaying || playbackState.heldByCall) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = when {
-                    playbackState.heldByCall -> "Don't resume after the call"
-                    playbackState.isPlaying -> "Pause"
-                    else -> "Play"
-                },
-                tint = SpaceTheme.onAccent,
-                modifier = Modifier.size(if (compact) 22.dp else 24.dp)
-            )
+            if (playbackState.isBuffering) {
+                DiscLoader(
+                    isLoading = true,
+                    size = if (compact) 26.dp else 30.dp,
+                    color = SpaceTheme.onAccent,
+                    entrance = LoaderEntrance.Pop
+                )
+            } else {
+                Icon(
+                    imageVector = if (playbackState.isPlaying || playbackState.heldByCall) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = when {
+                        playbackState.heldByCall -> "Don't resume after the call"
+                        playbackState.isPlaying -> "Pause"
+                        else -> "Play"
+                    },
+                    tint = SpaceTheme.onAccent,
+                    modifier = Modifier.size(if (compact) 22.dp else 24.dp)
+                )
+            }
         }
         IconButton(onClick = onSkipNext, modifier = Modifier.size(40.dp)) {
             Icon(Icons.Rounded.SkipNext, contentDescription = "Next track", tint = SpaceTheme.textLabel, modifier = Modifier.size(22.dp))

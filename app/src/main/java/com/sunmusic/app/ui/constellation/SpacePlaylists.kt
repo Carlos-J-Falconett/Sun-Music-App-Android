@@ -15,6 +15,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,7 +31,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -47,11 +50,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.isActive
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,6 +77,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -82,6 +91,7 @@ import com.sunmusic.app.core.library.LibrarySnapshot
 import com.sunmusic.app.core.model.ArtistCredits
 import com.sunmusic.app.core.model.CollectionGroup
 import com.sunmusic.app.core.model.Playlist
+import com.sunmusic.app.core.model.SpaceCollectionStyle
 import com.sunmusic.app.core.model.Track
 import com.sunmusic.app.ui.components.LocalWideLayout
 import com.sunmusic.app.ui.components.SunRootHeader
@@ -144,6 +154,10 @@ fun SpacePlaylistsScreen(
     reducedMotion: Boolean,
     backEnabled: Boolean,
     currentTrackId: String?,
+    isPlaying: Boolean = false,
+    playbackSourceLabel: String = "",
+    collectionStyle: SpaceCollectionStyle = SpaceCollectionStyle.STELLAR_OBSERVATORY,
+    scienceBookMode: Boolean = true,
     onCreatePlaylist: (String) -> Unit,
     onPlayTracks: (tracks: List<Track>, startIndex: Int?, label: String, shuffle: Boolean) -> Unit,
     onOpenFavoritesPage: () -> Unit,
@@ -151,22 +165,31 @@ fun SpacePlaylistsScreen(
     onOpenCollectionPage: (CollectionGroup) -> Unit
 ) {
     val trackMap = remember(snapshot.allTracks) { snapshot.allTracks.associateBy { it.id } }
-    val playlists = remember(snapshot.favorites, snapshot.playlists, trackMap) {
-        listOf(PlanetItem("favorites", PlanetKind.FAVORITES, "Favorite Songs", snapshot.favorites)) +
-            snapshot.playlists.map { pl -> PlanetItem("pl:${pl.id}", PlanetKind.PLAYLIST, pl.name, pl.trackIds.mapNotNull { trackMap[it] }, playlist = pl) }
+    // No "Favorite Songs" planet here: favorites live in the Library sky (its Favorites filter).
+    val playlists = remember(snapshot.playlists, trackMap) {
+        snapshot.playlists.map { pl -> PlanetItem("pl:${pl.id}", PlanetKind.PLAYLIST, pl.name, pl.trackIds.mapNotNull { trackMap[it] }, playlist = pl) }
     }
     val genres = remember(snapshot.genres) { snapshot.genres.map { PlanetItem("g:${it.id}", PlanetKind.GENRE, it.title, it.tracks, collection = it) } }
     val languages = remember(snapshot.languages) { snapshot.languages.map { PlanetItem("l:${it.id}", PlanetKind.LANGUAGE, it.title, it.tracks, collection = it) } }
     val all = remember(playlists, genres, languages) { (playlists + genres + languages).associateBy { it.id } }
+    val catalogIndexById = remember(playlists, genres, languages) {
+        buildMap {
+            playlists.forEachIndexed { i, it -> put(it.id, i + 1) }
+            genres.forEachIndexed { i, it -> put(it.id, i + 1) }
+            languages.forEachIndexed { i, it -> put(it.id, i + 1) }
+        }
+    }
 
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
     val open = openId?.let { all[it] }
     var showCreate by rememberSaveable { mutableStateOf(false) }
+    // Hoisted above AnimatedContent so closing a playlist/genre/language restores the exact scroll offset
+    val systemsListState = rememberLazyListState()
     BackHandler(enabled = backEnabled && open != null) { openId = null }
 
     val base = LocalSunColors.current
     CompositionLocalProvider(LocalSunColors provides spaceSunColors(base)) {
-        StarryNightBackground(Modifier.fillMaxSize(), reducedMotion = reducedMotion, scene = SkyScene.NEBULA, underStatusBar = true, scrollParallax = 0.5f) {
+        val body: @Composable () -> Unit = {
             AnimatedContent(
                 targetState = open,
                 transitionSpec = {
@@ -179,17 +202,27 @@ fun SpacePlaylistsScreen(
                 if (item == null) {
                     PlanetSystems(
                         sections = listOf("PLAYLISTS" to playlists, "GENRES" to genres, "LANGUAGES" to languages),
+                        collectionStyle = collectionStyle,
+                        scienceBookMode = scienceBookMode,
+                        artworkCache = artworkCache,
+                        catalogIndexById = catalogIndexById,
                         bottomPaddingDp = bottomPaddingDp,
+                        listState = systemsListState,
                         onNew = { showCreate = true },
                         onOpen = { openId = it.id }
                     )
                 } else {
                     PlanetView(
                         item = item,
+                        collectionStyle = collectionStyle,
+                        scienceBookMode = scienceBookMode,
+                        catalogIndex = catalogIndexById[item.id] ?: 1,
                         artworkCache = artworkCache,
                         bottomPaddingDp = bottomPaddingDp,
                         reducedMotion = reducedMotion,
                         currentTrackId = currentTrackId,
+                        isPlaying = isPlaying,
+                        playbackSourceLabel = playbackSourceLabel,
                         onBack = { openId = null },
                         onPlay = { index, shuffle -> onPlayTracks(item.tracks, index, item.queueLabel, shuffle) },
                         onDetails = {
@@ -203,6 +236,15 @@ fun SpacePlaylistsScreen(
                 }
             }
         }
+        if (scienceBookMode) {
+            ScienceBookBackground(Modifier.fillMaxSize(), underStatusBar = true, scrollParallax = 0.25f) {
+                body()
+            }
+        } else {
+            StarryNightBackground(Modifier.fillMaxSize(), reducedMotion = reducedMotion, scene = SkyScene.NEBULA, underStatusBar = true, scrollParallax = 0.5f) {
+                body()
+            }
+        }
         if (showCreate) NewPlaylistDialog(onDismiss = { showCreate = false }, onCreate = { onCreatePlaylist(it); showCreate = false })
     }
 }
@@ -210,12 +252,17 @@ fun SpacePlaylistsScreen(
 @Composable
 private fun PlanetSystems(
     sections: List<Pair<String, List<PlanetItem>>>,
+    collectionStyle: SpaceCollectionStyle,
+    scienceBookMode: Boolean,
+    artworkCache: ArtworkCache,
+    catalogIndexById: Map<String, Int>,
     bottomPaddingDp: Int,
+    listState: LazyListState,
     onNew: () -> Unit,
     onOpen: (PlanetItem) -> Unit
 ) {
     val columns = if (LocalWideLayout.current) 5 else 3
-    // Planet sizes follow song counts (log scale) within each section
+    // Organic cosmic objects scale by song count (log scale); structured badges stay more uniform.
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compactHeader = maxHeight < 420.dp
         Column(Modifier.fillMaxSize()) {
@@ -223,6 +270,7 @@ private fun PlanetSystems(
                 PillButton("New", Icons.Rounded.Add, primary = false, enabled = true, onClick = onNew)
             }
             LazyColumn(
+                state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(bottom = bottomPaddingDp.dp + 24.dp)
             ) {
@@ -230,20 +278,70 @@ private fun PlanetSystems(
                     if (items.isEmpty()) return@forEach
                     val maxSongs = items.maxOf { it.tracks.size }.coerceAtLeast(1)
                     item(key = "cap:$name") {
-                        Text(
-                            "$name · ${items.size}",
-                            style = SpaceTheme.caption.copy(color = SpaceTheme.textLabel),
-                            modifier = Modifier
-                                .padding(start = 20.dp, top = 22.dp, bottom = 4.dp)
-                                .softTextBacking()
-                        )
+                        if (scienceBookMode) {
+                            val (chapterTitle, unitLabel) = scienceBookChapterTitle(name)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        chapterTitle,
+                                        style = SpaceTheme.monoLabel.copy(
+                                            fontSize = 10.5.sp,
+                                            letterSpacing = 0.12.sp,
+                                            color = ScienceBookColors.goldLabel
+                                        ),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        "${items.size} $unitLabel",
+                                        style = SpaceTheme.monoLabel.copy(
+                                            fontSize = 9.5.sp,
+                                            letterSpacing = 0.10.sp,
+                                            color = ScienceBookColors.inkMuted
+                                        )
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Box(Modifier.fillMaxWidth().height(1.dp).background(ScienceBookColors.ruleStrong)) {
+                                    Box(Modifier.width(36.dp).height(1.dp).background(ScienceBookColors.goldRule))
+                                }
+                            }
+                        } else {
+                            Text(
+                                "$name · ${items.size}",
+                                style = SpaceTheme.caption.copy(color = SpaceTheme.textLabel),
+                                modifier = Modifier
+                                    .padding(start = 20.dp, top = 22.dp, bottom = 4.dp)
+                                    .softTextBacking()
+                            )
+                        }
                     }
                     val rows = items.chunked(columns)
                     itemsIndexed(rows, key = { i, row -> "$name:$i:" + row.first().id }) { _, row ->
                         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                             row.forEach { item ->
                                 val share = ln(1f + item.tracks.size) / ln(1f + maxSongs)
-                                PlanetCell(item, sizeScale = 0.62f + 0.38f * share, modifier = Modifier.weight(1f), onClick = { onOpen(item) })
+                                val sizeScale = when (collectionStyle) {
+                                    SpaceCollectionStyle.STELLAR_OBSERVATORY ->
+                                        if (item.kind == PlanetKind.GENRE) 0.84f + 0.16f * share else 0.90f + 0.10f * share
+                                    SpaceCollectionStyle.PLANETS -> 0.62f + 0.38f * share
+                                }
+                                PlanetCell(
+                                    item = item,
+                                    collectionStyle = collectionStyle,
+                                    scienceBookMode = scienceBookMode,
+                                    artworkCache = artworkCache,
+                                    catalogIndex = catalogIndexById[item.id] ?: 1,
+                                    sizeScale = sizeScale,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onOpen(item) }
+                                )
                             }
                             repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                         }
@@ -255,7 +353,16 @@ private fun PlanetSystems(
 }
 
 @Composable
-private fun PlanetCell(item: PlanetItem, sizeScale: Float, modifier: Modifier, onClick: () -> Unit) {
+private fun PlanetCell(
+    item: PlanetItem,
+    collectionStyle: SpaceCollectionStyle,
+    scienceBookMode: Boolean,
+    artworkCache: ArtworkCache,
+    catalogIndex: Int,
+    sizeScale: Float,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
     Column(
         modifier
             .clickable(role = Role.Button, onClick = onClick)
@@ -264,25 +371,51 @@ private fun PlanetCell(item: PlanetItem, sizeScale: Float, modifier: Modifier, o
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(Modifier.size(108.dp), contentAlignment = Alignment.Center) {
-            SpacePlanet(item, size = 108.dp * sizeScale, spin = { 0f })
+            SpaceCollectionVisual(
+                item = item,
+                style = collectionStyle,
+                size = 108.dp * sizeScale,
+                spin = { 0f },
+                artworkCache = artworkCache,
+                isHero = false
+            )
         }
         Spacer(Modifier.height(6.dp))
         Column(
             modifier = Modifier
                 .padding(horizontal = 8.dp)
-                .softTextBacking(reachScale = 0.6f),
+                .then(if (scienceBookMode) Modifier else Modifier.softTextBacking(reachScale = 0.6f)),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            if (scienceBookMode) {
+                Text(
+                    scienceBookFigureTag(item.kind, catalogIndex),
+                    style = SpaceTheme.monoLabel.copy(
+                        fontSize = 8.5.sp,
+                        letterSpacing = 0.12.sp,
+                        color = ScienceBookColors.goldLabel.copy(alpha = 0.78f)
+                    ),
+                    maxLines = 1,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(1.dp))
+            }
             Text(
                 item.title,
-                style = SpaceTheme.body14.copy(fontWeight = FontWeight.SemiBold, color = SpaceTheme.textPrimary),
+                style = SpaceTheme.body14.copy(
+                    fontFamily = if (scienceBookMode) FontFamily.Serif else SpaceTheme.body14.fontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SpaceTheme.textPrimary
+                ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
             Text(
                 "${item.tracks.size} song${if (item.tracks.size == 1) "" else "s"}",
-                style = SpaceTheme.meta12,
+                style = SpaceTheme.meta12.copy(
+                    color = if (scienceBookMode) ScienceBookColors.inkMuted else SpaceTheme.textMuted
+                ),
                 maxLines = 1,
                 textAlign = TextAlign.Center
             )
@@ -293,21 +426,58 @@ private fun PlanetCell(item: PlanetItem, sizeScale: Float, modifier: Modifier, o
 @Composable
 private fun PlanetView(
     item: PlanetItem,
+    collectionStyle: SpaceCollectionStyle,
+    scienceBookMode: Boolean,
+    catalogIndex: Int,
     artworkCache: ArtworkCache,
     bottomPaddingDp: Int,
     reducedMotion: Boolean,
     currentTrackId: String?,
+    isPlaying: Boolean,
+    playbackSourceLabel: String,
     onBack: () -> Unit,
     onPlay: (index: Int?, shuffle: Boolean) -> Unit,
     onDetails: () -> Unit
 ) {
-    // Read only while drawing, so the slow turn never recomposes the screen (and its song list) per frame.
-    val spinState = if (reducedMotion) null else rememberInfiniteTransition(label = "spin").animateFloat(
-        0f, 1f, infiniteRepeatable(tween(90_000, easing = LinearEasing)), label = "spin"
-    )
-    val spin: () -> Float = { spinState?.value ?: 0f }
+    // Only spin when this specific playlist / genre / language is actively being listened to;
+    // pausing freezes the visual smoothly in place without jumping or recomposing the song list.
+    val spinDurationMs = when (collectionStyle) {
+        SpaceCollectionStyle.STELLAR_OBSERVATORY -> when (item.kind) {
+            PlanetKind.LANGUAGE -> 50_000
+            PlanetKind.GENRE -> 60_000
+            else -> 75_000
+        }
+        SpaceCollectionStyle.PLANETS -> 90_000
+    }
+    val isListeningToItem = isPlaying &&
+        playbackSourceLabel.equals(item.queueLabel, ignoreCase = true) &&
+        (currentTrackId == null || item.tracks.any { it.id == currentTrackId })
+    val shouldSpin = isListeningToItem && !reducedMotion
+    var spinPhase by remember(item.id) { mutableFloatStateOf(0f) }
+    LaunchedEffect(shouldSpin, spinDurationMs) {
+        if (!shouldSpin) return@LaunchedEffect
+        var lastNanos = 0L
+        val durationNanos = spinDurationMs * 1_000_000.0
+        while (isActive) {
+            withFrameNanos { now ->
+                if (lastNanos != 0L) {
+                    val delta = ((now - lastNanos) / durationNanos).toFloat()
+                    spinPhase = (spinPhase + delta) % 1f
+                }
+                lastNanos = now
+            }
+        }
+    }
+    val spin: () -> Float = { spinPhase }
+    val specimenInfo = remember(item.id, item.tracks.size, collectionStyle, catalogIndex) {
+        resolveSpecimenInfo(item, collectionStyle, catalogIndex)
+    }
+    val distinctArtistCount = remember(item.id, item.tracks.size) {
+        item.tracks.map { it.artist.trim().lowercase() }.distinct().size
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val planetSize = minOf(maxWidth * 0.7f, 300.dp)
+        val planetSize = if (scienceBookMode) minOf(maxWidth * 0.56f, 236.dp) else minOf(maxWidth * 0.7f, 300.dp)
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomPaddingDp.dp + 24.dp)) {
             item(key = "bar") {
                 Row(
@@ -317,60 +487,301 @@ private fun PlanetView(
                     RoundIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back to playlists", true, keyPress = true, onClick = onBack)
                     Spacer(Modifier.width(12.dp))
                     Box(Modifier.weight(1f)) {
-                        Breadcrumb(listOf("Playlists" to onBack, item.title to null), true, Modifier.softTextBacking())
+                        Breadcrumb(
+                            listOf((if (scienceBookMode) "Atlas" else "Playlists") to onBack, item.title to null),
+                            true,
+                            if (scienceBookMode) Modifier else Modifier.softTextBacking()
+                        )
                     }
                     RoundIconButton(Icons.Rounded.Info, "${item.kindLabel} page", true, onDetails)
                 }
             }
             item(key = "planet") {
-                Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) {
-                    SpacePlanet(item, size = planetSize, spin = spin)
+                if (scienceBookMode) {
+                    SpecimenFigureFrame(
+                        info = specimenInfo,
+                        visualSize = planetSize,
+                        modifier = Modifier.padding(top = 14.dp)
+                    ) {
+                        SpaceCollectionVisual(
+                            item = item,
+                            style = collectionStyle,
+                            size = planetSize,
+                            spin = spin,
+                            artworkCache = artworkCache,
+                            isHero = true
+                        )
+                    }
+                } else {
+                    Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) {
+                        SpaceCollectionVisual(
+                            item = item,
+                            style = collectionStyle,
+                            size = planetSize,
+                            spin = spin,
+                            artworkCache = artworkCache,
+                            isHero = true
+                        )
+                    }
                 }
             }
             item(key = "info") {
-                // The starry background darkens gently behind the text so it stays easy to read
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                0.22f to ListBacking.copy(alpha = 0.72f),
-                                0.55f to ListBacking
-                            )
+                if (scienceBookMode) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, top = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            "${specimenInfo.figureTag} · ${specimenInfo.classification}",
+                            style = SpaceTheme.monoLabel.copy(
+                                fontSize = 10.sp,
+                                letterSpacing = 0.14.sp,
+                                color = ScienceBookColors.goldLabel
+                            ),
+                            textAlign = TextAlign.Center
                         )
-                        .padding(top = 12.dp, start = 20.dp, end = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        item.title,
-                        style = SpaceTheme.artistTitle,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.softTextBacking()
-                    )
-                    Text(
-                        "${item.kindLabel} · ${item.tracks.size} song${if (item.tracks.size == 1) "" else "s"} · ${ArtistCredits.formatTotalMinutes(item.tracks.sumOf { it.durationMs })}",
-                        style = SpaceTheme.meta.copy(fontSize = 14.sp), textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PillButton("Play", Icons.Rounded.PlayArrow, primary = true, enabled = item.tracks.isNotEmpty(), modifier = Modifier.weight(1f)) { onPlay(0, false) }
-                        PillButton("Shuffle", Icons.Rounded.Shuffle, primary = false, enabled = item.tracks.isNotEmpty(), modifier = Modifier.weight(1f)) { onPlay(null, true) }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            item.title,
+                            style = ScienceBookSerifTitle,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            specimenInfo.fieldNote,
+                            style = SpaceTheme.body14.copy(
+                                fontFamily = FontFamily.Serif,
+                                fontStyle = FontStyle.Italic,
+                                color = ScienceBookColors.inkMuted,
+                                lineHeight = 20.sp
+                            ),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        // 3-column specimen telemetry strip
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ScienceBookColors.plateBg)
+                                .border(1.dp, ScienceBookColors.ruleFaint, RoundedCornerShape(12.dp))
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SpecimenStatCell("ENTRIES", "${item.tracks.size}", Modifier.weight(1f))
+                            Box(Modifier.width(1.dp).height(26.dp).background(ScienceBookColors.ruleStrong))
+                            SpecimenStatCell(
+                                "DURATION",
+                                ArtistCredits.formatTotalMinutes(item.tracks.sumOf { it.durationMs }),
+                                Modifier.weight(1f)
+                            )
+                            Box(Modifier.width(1.dp).height(26.dp).background(ScienceBookColors.ruleStrong))
+                            SpecimenStatCell("ARTISTS", "$distinctArtistCount", Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            PillButton("Play", Icons.Rounded.PlayArrow, primary = true, enabled = item.tracks.isNotEmpty(), modifier = Modifier.weight(1f)) { onPlay(0, false) }
+                            PillButton("Shuffle", Icons.Rounded.Shuffle, primary = false, enabled = item.tracks.isNotEmpty(), modifier = Modifier.weight(1f)) { onPlay(null, true) }
+                        }
+                    }
+                } else {
+                    // The starry background darkens gently behind the text so it stays easy to read
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to Color.Transparent,
+                                    0.22f to ListBacking.copy(alpha = 0.72f),
+                                    0.55f to ListBacking
+                                )
+                            )
+                            .padding(top = 12.dp, start = 20.dp, end = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            item.title,
+                            style = SpaceTheme.artistTitle,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.softTextBacking()
+                        )
+                        Text(
+                            "${item.kindLabel} · ${item.tracks.size} song${if (item.tracks.size == 1) "" else "s"} · ${ArtistCredits.formatTotalMinutes(item.tracks.sumOf { it.durationMs })}",
+                            style = SpaceTheme.meta.copy(fontSize = 14.sp), textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            PillButton("Play", Icons.Rounded.PlayArrow, primary = true, enabled = item.tracks.isNotEmpty(), modifier = Modifier.weight(1f)) { onPlay(0, false) }
+                            PillButton("Shuffle", Icons.Rounded.Shuffle, primary = false, enabled = item.tracks.isNotEmpty(), modifier = Modifier.weight(1f)) { onPlay(null, true) }
+                        }
                     }
                 }
             }
             item(key = "songs") {
-                Text(
-                    if (item.tracks.isEmpty()) "NO SONGS YET" else "SONGS · ${item.tracks.size}",
-                    style = SpaceTheme.caption,
-                    modifier = Modifier.fillMaxWidth().background(ListBacking).padding(start = 20.dp, top = 26.dp, bottom = 6.dp)
-                )
+                if (scienceBookMode) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 18.dp, top = 22.dp)
+                            .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+                            .background(ScienceBookColors.ledgerBg)
+                            .border(1.dp, ScienceBookColors.ruleStrong, RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (item.tracks.isEmpty()) "§ NO OBSERVATIONS RECORDED"
+                                else "§ ${specimenInfo.entriesHeader} · ${item.tracks.size}",
+                                style = SpaceTheme.monoLabel.copy(
+                                    fontSize = 10.sp,
+                                    letterSpacing = 0.12.sp,
+                                    color = ScienceBookColors.goldLabel
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                "TIME",
+                                style = SpaceTheme.monoLabel.copy(
+                                    fontSize = 9.sp,
+                                    letterSpacing = 0.10.sp,
+                                    color = ScienceBookColors.inkMuted
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        if (item.tracks.isEmpty()) "NO SONGS YET" else "SONGS · ${item.tracks.size}",
+                        style = SpaceTheme.caption,
+                        modifier = Modifier.fillMaxWidth().background(ListBacking).padding(start = 20.dp, top = 26.dp, bottom = 6.dp)
+                    )
+                }
             }
             itemsIndexed(item.tracks, key = { i, t -> "$i:${t.id}" }) { i, t ->
-                SongRow(t, artworkCache, playing = t.id == currentTrackId) { onPlay(i, false) }
+                if (scienceBookMode) {
+                    ScienceBookEntryRow(
+                        index = i,
+                        track = t,
+                        artworkCache = artworkCache,
+                        playing = t.id == currentTrackId,
+                        isLast = i == item.tracks.lastIndex,
+                        onClick = { onPlay(i, false) }
+                    )
+                } else {
+                    SongRow(t, artworkCache, playing = t.id == currentTrackId) { onPlay(i, false) }
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun SpecimenStatCell(label: String, value: String, modifier: Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            label,
+            style = SpaceTheme.monoLabel.copy(fontSize = 8.5.sp, letterSpacing = 0.12.sp, color = ScienceBookColors.inkMuted)
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            value,
+            style = SpaceTheme.body14.copy(fontWeight = FontWeight.SemiBold, color = SpaceTheme.textPrimary)
+        )
+    }
+}
+
+/**
+ * Song entry styled like an annotated scientific specimen description in an observatory ledger.
+ */
+@Composable
+private fun ScienceBookEntryRow(
+    index: Int,
+    track: Track,
+    artworkCache: ArtworkCache,
+    playing: Boolean,
+    isLast: Boolean,
+    onClick: () -> Unit
+) {
+    val num = (index + 1).toString().padStart(2, '0')
+    val bottomShape = if (isLast) RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp) else RoundedCornerShape(0.dp)
+    val annotation = remember(track.id) {
+        val yearSuffix = track.year?.let { " ($it)" }.orEmpty()
+        "${track.artist} — ${track.album}$yearSuffix"
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp)
+            .clip(bottomShape)
+            .background(ScienceBookColors.ledgerBg)
+            .border(width = 0.75.dp, color = ScienceBookColors.ruleFaint, shape = bottomShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .background(if (playing) SpaceTheme.accentTint else Color.Transparent)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Left margin catalog index
+            Text(
+                text = if (playing) "▸$num" else num,
+                style = SpaceTheme.monoLabel.copy(
+                    fontSize = 10.sp,
+                    color = if (playing) SpaceTheme.accent else ScienceBookColors.inkMuted.copy(alpha = 0.78f)
+                ),
+                modifier = Modifier.width(26.dp)
+            )
+            // Framed miniature plate thumbnail
+            val art = rememberArtworkBitmap(artworkCache, track.artworkKey)
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(SpaceTheme.surfaceRaised)
+                    .border(0.75.dp, if (playing) SpaceTheme.accent.copy(alpha = 0.65f) else ScienceBookColors.ruleStrong, RoundedCornerShape(6.dp))
+            ) {
+                if (art != null) Image(art, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    track.title,
+                    style = SpaceTheme.body15.copy(
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (playing) SpaceTheme.accent else SpaceTheme.textPrimary
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    annotation,
+                    style = SpaceTheme.meta12.copy(
+                        fontStyle = FontStyle.Italic,
+                        color = if (playing) SpaceTheme.accentSoft.copy(alpha = 0.85f) else ScienceBookColors.inkMuted
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                ArtistCredits.formatDuration(track.durationMs),
+                style = SpaceTheme.monoLabel.copy(
+                    fontSize = 10.5.sp,
+                    color = if (playing) SpaceTheme.accent else ScienceBookColors.inkMuted
+                )
+            )
         }
     }
 }

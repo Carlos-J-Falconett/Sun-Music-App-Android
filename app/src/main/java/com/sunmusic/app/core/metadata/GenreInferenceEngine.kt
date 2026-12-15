@@ -80,8 +80,8 @@ class GenreInferenceEngine(
                         if (onlineLookupsUsed < MAX_ONLINE_LOOKUPS_PER_SCAN) delay(250L)
                     }
 
-                    // 3. Keyword fallback only after online lookup misses (or for demo tracks)
-                    if (suggestion == null) {
+                    // 3. Keyword fallback ONLY for built-in demo tracks (never misclassify real library tracks)
+                    if (suggestion == null && track.source == TrackSource.DEMO) {
                         suggestion = inferKeywordGenre(track)
                     }
 
@@ -115,7 +115,7 @@ class GenreInferenceEngine(
         inferGenre(track, PeerGenreIndex(catalog))
 
     private fun inferGenre(track: Track, peers: PeerGenreIndex): GenreSuggestionResult? =
-        inferPeerGenre(track, peers) ?: inferKeywordGenre(track)
+        inferPeerGenre(track, peers) ?: if (track.source == TrackSource.DEMO) inferKeywordGenre(track) else null
 
     private fun inferPeerGenre(track: Track, peers: PeerGenreIndex): GenreSuggestionResult? {
         // 1. Check sibling tracks on the same album or artist that already have a valid genre
@@ -163,10 +163,12 @@ class GenreInferenceEngine(
         // 1. iTunes Search API
         val itunesResult = try {
             currentCoroutineContext().ensureActive()
-            val term = URLEncoder.encode("${track.artist.trim()} ${track.title.trim()}", "UTF-8")
+            val cleanArtist = MetadataTextAnalyzer.cleanArtistForSearch(track.ownerArtist)
+            val cleanTitle = MetadataTextAnalyzer.cleanTitleForSearch(track.title)
+            val term = URLEncoder.encode("$cleanArtist $cleanTitle", "UTF-8")
             val body = httpGetString("https://itunes.apple.com/search?term=$term&media=music&entity=song&limit=5")
             if (!body.isNullOrBlank()) {
-                parseItunesGenreJson(body, track.artist, track.title)
+                parseItunesGenreJson(body, cleanArtist, cleanTitle)
             } else null
         } catch (ce: CancellationException) {
             throw ce
@@ -187,8 +189,8 @@ class GenreInferenceEngine(
                 }
                 lastMusicBrainzRequestMs = System.nanoTime() / 1_000_000L
             }
-            val escapedTitle = escapeLucene(track.title.trim())
-            val escapedArtist = escapeLucene(track.ownerArtist.trim())
+            val escapedTitle = escapeLucene(MetadataTextAnalyzer.cleanTitleForSearch(track.title))
+            val escapedArtist = escapeLucene(MetadataTextAnalyzer.cleanArtistForSearch(track.ownerArtist))
             val q = URLEncoder.encode("recording:\"$escapedTitle\" AND artist:\"$escapedArtist\"", "UTF-8")
             val body = httpGetString("https://musicbrainz.org/ws/2/recording/?query=$q&fmt=json&limit=3")
             if (!body.isNullOrBlank()) {
@@ -341,70 +343,15 @@ class GenreInferenceEngine(
         }
 
         fun parseItunesGenreJson(rawJson: String, targetArtist: String, targetTitle: String): GenreSuggestionResult? {
-            val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
-            val results = root.optJSONArray("results") ?: return null
-            val normArtist = targetArtist.trim().lowercase(Locale.US)
-            val normTitle = targetTitle.trim().lowercase(Locale.US)
-
-            var bestGenre: String? = null
-            var bestScore = 0
-            for (i in 0 until results.length()) {
-                val item = results.optJSONObject(i) ?: continue
-                val genre = item.optCleanString("primaryGenreName")
-                if (!Track.isValidGenreTag(genre)) continue
-                val itemArtist = item.optCleanString("artistName").lowercase(Locale.US)
-                val itemTitle = item.optCleanString("trackName").lowercase(Locale.US)
-                var score = 1
-                if (normArtist.isNotEmpty() && itemArtist.isNotEmpty() &&
-                    (itemArtist.contains(normArtist) || normArtist.contains(itemArtist))
-                ) {
-                    score += 2
-                }
-                if (normTitle.isNotEmpty() && itemTitle.isNotEmpty() &&
-                    (itemTitle.contains(normTitle) || normTitle.contains(itemTitle))
-                ) {
-                    score += 2
-                }
-                if (score > bestScore) {
-                    bestScore = score
-                    bestGenre = genre
-                }
-            }
-            if (bestScore < 3) return null
-            val matched = bestGenre ?: return null
-            val confidence = if (bestScore >= 5) 0.91f else 0.82f
-            return GenreSuggestionResult(genre = matched, confidence = confidence, source = "iTunes Search")
+            val match = MetadataEnrichmentEngine.parseItunesMetadataJson(rawJson, targetArtist, targetTitle) ?: return null
+            val matched = match.genre ?: return null
+            return GenreSuggestionResult(genre = matched, confidence = 0.88f, source = "iTunes Search")
         }
 
         fun parseMusicBrainzGenreJson(rawJson: String): GenreSuggestionResult? {
-            val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
-            val recordings = root.optJSONArray("recordings") ?: return null
-            var bestTag: String? = null
-            var bestCount = 0
-            for (i in 0 until recordings.length()) {
-                val rec = recordings.optJSONObject(i) ?: continue
-                // Skip low-relevance recordings when MusicBrainz provides a search score
-                if (rec.has("score") && !rec.isNull("score") && rec.optInt("score", 100) < 60) {
-                    continue
-                }
-                val tags = rec.optJSONArray("tags") ?: continue
-                for (t in 0 until tags.length()) {
-                    val tagObj = tags.optJSONObject(t) ?: continue
-                    val name = tagObj.optCleanString("name")
-                    val count = tagObj.optInt("count", 0)
-                    if (count <= 0) continue
-                    val lower = name.lowercase(Locale.US)
-                    if (!Track.isValidGenreTag(name) || lower in NON_GENRE_TAGS) continue
-                    if (count > bestCount) {
-                        bestCount = count
-                        bestTag = name.split(Regex("\\s+")).joinToString(" ") { w ->
-                            w.lowercase(Locale.US).replaceFirstChar { c -> c.titlecase(Locale.US) }
-                        }
-                    }
-                }
-            }
-            val matched = bestTag ?: return null
-            return GenreSuggestionResult(genre = matched, confidence = 0.81f, source = "MusicBrainz")
+            val match = MetadataEnrichmentEngine.parseMusicBrainzMetadataJson(rawJson) ?: return null
+            val matched = match.genre ?: return null
+            return GenreSuggestionResult(genre = matched, confidence = 0.82f, source = "MusicBrainz")
         }
     }
 }

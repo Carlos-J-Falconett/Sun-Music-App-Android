@@ -1,5 +1,7 @@
 package com.sunmusic.app
 
+import com.sunmusic.app.ui.constellation.ConstellationMotif
+import com.sunmusic.app.ui.constellation.ConstellationMotifs
 import com.sunmusic.app.ui.constellation.SkyAlbumInput
 import com.sunmusic.app.ui.constellation.SkyArtistInput
 import com.sunmusic.app.ui.constellation.SkyLayoutEngine
@@ -14,6 +16,7 @@ import com.sunmusic.app.ui.constellation.versionLabel
 import com.sunmusic.app.ui.constellation.groupVersions
 import com.sunmusic.app.core.model.Track
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
@@ -117,8 +120,12 @@ class ConstellationLayoutTest {
         for (size in listOf(48, 400)) {
             val layout = SkyLayoutEngine.compute(library(size))
             val boxes = layout.constellations.map { c ->
-                val (w, h) = SkyLayoutEngine.labelSize(c.name)
-                floatArrayOf(c.anchorX - w / 2f, c.anchorY - h / 2f, c.anchorX + w / 2f, c.anchorY + h / 2f)
+                val lb = c.labelBox
+                assertEquals(lb.centerX, c.anchorX, 0.01f)
+                assertEquals(lb.centerY, c.anchorY, 0.01f)
+                assertEquals(c.anchorX, c.altAnchorX, 0.01f)
+                assertEquals(c.anchorY, c.altAnchorY, 0.01f)
+                floatArrayOf(lb.left, lb.top, lb.right, lb.bottom)
             }
             var overlaps = 0
             for (i in boxes.indices) for (j in i + 1 until boxes.size) {
@@ -126,6 +133,42 @@ class ConstellationLayoutTest {
                 if (a[0] < b[2] - 0.5f && b[0] < a[2] - 0.5f && a[1] < b[3] - 0.5f && b[1] < a[3] - 0.5f) overlaps++
             }
             assertEquals("name tags overlapping in a $size-artist sky", 0, overlaps)
+        }
+    }
+
+    @Test
+    fun longAndWideArtistNamesStayNonOverlappingAndStaticInsideWorld() {
+        val longArtists = listOf(
+            "King Gizzard & The Lizard Wizard",
+            "The World Is a Beautiful Place & I Am No Longer Afraid to Die",
+            "Sufjan Stevens & The Illinoisemakers Ensemble Orchestra",
+            "방탄소년단 (BTS) — Special Anthology Edition",
+            "米津玄師 · Kenshi Yonezu",
+            "WWWWWWWWWWWWWWWWWWWWWWWWWW",
+            "A Very Long Artist Name Number One",
+            "A Very Long Artist Name Number Two",
+            "A Very Long Artist Name Number Three",
+            "A Very Long Artist Name Number Four"
+        ).mapIndexed { i, name ->
+            SkyArtistInput(
+                id = "long-$i",
+                name = name,
+                albums = (0 until 4).map { a -> SkyAlbumInput("long-$i::$a", "Album $a", 2020 + a, 10) }
+            )
+        }
+        val layout = SkyLayoutEngine.compute(longArtists)
+        assertEquals(longArtists.size, layout.constellations.size)
+        val boxes = layout.constellations.map { it.labelBox }
+        for (i in boxes.indices) {
+            val a = boxes[i]
+            assertTrue("label box wider than a region cell", a.width < SpaceConstants.REGION_W)
+            assertTrue("label top outside world margin", a.top >= SpaceConstants.WORLD_MARGIN_Y)
+            assertTrue("label bottom outside world margin", a.bottom <= layout.worldHeight - SpaceConstants.WORLD_MARGIN_Y)
+            for (j in i + 1 until boxes.size) {
+                val b = boxes[j]
+                val overlaps = a.left < b.right - 0.5f && b.left < a.right - 0.5f && a.top < b.bottom - 0.5f && b.top < a.bottom - 0.5f
+                assertTrue("long artist labels $i and $j overlapped", !overlaps)
+            }
         }
     }
 
@@ -152,15 +195,150 @@ class ConstellationLayoutTest {
     }
 
     @Test
-    fun bigDiscographiesShowSevenStarsInTheSky() {
-        val layout = SkyLayoutEngine.compute(library(3) { 12 })
+    fun bigDiscographiesShowUpToTwelveStarsInTheSky() {
+        val layout = SkyLayoutEngine.compute(library(3) { 16 })
         layout.constellations.forEach {
-            assertEquals(7, it.stars.size)
-            assertEquals(12, it.artistViewPositions.size)
-            // The sky shows the newest seven, newest first
-            assertEquals((0 until 7).toList(), it.stars.map { s -> s.albumIndex })
+            assertEquals(SpaceConstants.MAX_SKY_STARS, it.stars.size)
+            assertEquals(16, it.artistViewPositions.size)
+            // The sky shows the newest MAX_SKY_STARS (12), newest first
+            assertEquals((0 until SpaceConstants.MAX_SKY_STARS).toList(), it.stars.map { s -> s.albumIndex })
             val years = it.albums.map { a -> a.year!! }
             assertEquals(years.sortedDescending(), years)
+        }
+    }
+
+    @Test
+    fun allThirtyMotifsAreConnectedAndFitInsideSkyRegionAtEveryCount() {
+        assertEquals(30, ConstellationMotif.entries.size)
+        val availW = SpaceConstants.REGION_W - 102f // usable width (420) minus 2f float guard
+        val availH = SpaceConstants.REGION_H - 122f // usable height (340) minus 2f float guard
+        val failures = mutableListOf<String>()
+
+        for (motif in ConstellationMotif.entries) {
+            assertEquals("${motif.name} should author 12 progressive nodes", 12, motif.nodes.size)
+            for (n in 2..12) {
+                val layout = motif.layoutForCount(n)
+                assertEquals(n, layout.points.size)
+                assertTrue("${motif.name} ($n) has no edges", layout.edges.isNotEmpty())
+
+                // Verify connected graph via BFS from node 0
+                val adj = Array(n) { mutableListOf<Int>() }
+                layout.edges.forEach { (a, b) ->
+                    assertTrue("${motif.name} ($n) invalid edge $a->$b", a in 0 until n && b in 0 until n && a != b)
+                    adj[a] += b
+                    adj[b] += a
+                }
+                val visited = BooleanArray(n)
+                val queue = ArrayDeque<Int>()
+                visited[0] = true
+                queue += 0
+                while (queue.isNotEmpty()) {
+                    val cur = queue.removeFirst()
+                    for (nxt in adj[cur]) {
+                        if (!visited[nxt]) {
+                            visited[nxt] = true
+                            queue += nxt
+                        }
+                    }
+                }
+                assertTrue("${motif.name} at count $n is disconnected", visited.all { it })
+
+                // Verify MIN_SPACING fits cleanly inside the usable sky cell without clipping
+                val minScale = (SpaceConstants.MIN_SPACING + 2f) / layout.minPairwiseDist
+                val neededW = minScale * layout.width
+                val neededH = minScale * layout.height
+                if (neededW > availW) {
+                    failures += "${motif.name} ($n) too wide: neededW=$neededW > $availW (minDist=${layout.minPairwiseDist}, w=${layout.width})"
+                }
+                if (neededH > availH) {
+                    failures += "${motif.name} ($n) too tall: neededH=$neededH > $availH (minDist=${layout.minPairwiseDist}, h=${layout.height})"
+                }
+            }
+        }
+        assertTrue("Motif spacing failures:\n${failures.joinToString("\n")}", failures.isEmpty())
+    }
+
+    @Test
+    fun themedArtistsMatchExpectedMotifsAndHonorOverrides() {
+        assertEquals(ConstellationMotif.DRAGON, ConstellationMotifs.match("Drake"))
+        assertEquals(ConstellationMotif.DRAGON, ConstellationMotifs.match("DragonForce"))
+        assertEquals(ConstellationMotif.BUNNY, ConstellationMotifs.match("Bad Bunny"))
+        assertEquals(ConstellationMotif.MONKEY, ConstellationMotifs.match("Arctic Monkeys"))
+        assertEquals(ConstellationMotif.CROWN, ConstellationMotifs.match("Queen"))
+        assertEquals(ConstellationMotif.CROWN, ConstellationMotifs.match("Kendrick Lamar"))
+        assertEquals(ConstellationMotif.WOLF, ConstellationMotifs.match("Los Lobos"))
+        assertEquals(ConstellationMotif.WOLF, ConstellationMotifs.match("Wolfmother"))
+        assertEquals(ConstellationMotif.WAVE, ConstellationMotifs.match("Frank Ocean"))
+        assertEquals(ConstellationMotif.ROSE, ConstellationMotifs.match("Rosalía"))
+        assertNull("Maroon 5 must not false-match 'mar'", ConstellationMotifs.match("Maroon 5"))
+        assertNull("Plain name with no keyword stays procedural", ConstellationMotifs.match("John Mayer"))
+
+        assertEquals(ConstellationMotif.OWL, ConstellationMotifs.resolve("Drake", "OWL"))
+        assertNull(ConstellationMotifs.resolve("Drake", ConstellationMotifs.OVERRIDE_PROCEDURAL))
+        assertEquals(ConstellationMotif.DRAGON, ConstellationMotifs.resolve("Drake", null))
+    }
+
+    @Test
+    fun themedConstellationsPlaceCleanlyAtAllAlbumCountsAndMotifs() {
+        fun makeArtist(id: String, name: String, count: Int, override: String? = null) = SkyArtistInput(
+            id = id,
+            name = name,
+            albums = (0 until count).map { a -> SkyAlbumInput("$id::$a", "Album $a", 2010 + a, 9) },
+            customShape = override
+        )
+
+        val inputs = mutableListOf(
+            makeArtist("drake-1", "Drake", 1),
+            makeArtist("drake-3", "Drake", 3),
+            makeArtist("drake-7", "Drake", 7),
+            makeArtist("drake-12", "Drake", 12),
+            makeArtist("drake-16", "Drake", 16),
+            makeArtist("bad-bunny", "Bad Bunny", 6),
+            makeArtist("arctic-monkeys", "Arctic Monkeys", 8),
+            makeArtist("queen", "Queen", 12),
+            makeArtist("frank-ocean", "Frank Ocean", 2),
+            makeArtist("drake-owl", "Drake", 9, override = "OWL"),
+            makeArtist("drake-classic", "Drake", 9, override = ConstellationMotifs.OVERRIDE_PROCEDURAL)
+        )
+        // Add every single one of the 30 motifs at full 12-star density
+        ConstellationMotif.entries.forEach { motif ->
+            inputs += makeArtist("motif-${motif.name}", "Artist ${motif.displayName}", 12, override = motif.name)
+        }
+
+        val layout = SkyLayoutEngine.compute(inputs)
+        assertEquals(inputs.size, layout.constellations.size)
+
+        val byId = layout.constellations.associateBy { it.artistId }
+        assertEquals(ConstellationMotif.DRAGON, byId.getValue("drake-1").motif)
+        assertEquals(ConstellationMotif.DRAGON, byId.getValue("drake-3").motif)
+        assertEquals(ConstellationMotif.DRAGON, byId.getValue("drake-12").motif)
+        assertEquals(ConstellationMotif.DRAGON, byId.getValue("drake-16").motif)
+        assertEquals(12, byId.getValue("drake-16").stars.size)
+        assertEquals(16, byId.getValue("drake-16").artistViewPositions.size)
+        assertEquals(ConstellationMotif.BUNNY, byId.getValue("bad-bunny").motif)
+        assertEquals(ConstellationMotif.MONKEY, byId.getValue("arctic-monkeys").motif)
+        assertEquals(ConstellationMotif.CROWN, byId.getValue("queen").motif)
+        assertEquals(ConstellationMotif.WAVE, byId.getValue("frank-ocean").motif)
+        assertEquals(ConstellationMotif.OWL, byId.getValue("drake-owl").motif)
+        assertNull(byId.getValue("drake-classic").motif)
+
+        ConstellationMotif.entries.forEach { motif ->
+            val c = byId.getValue("motif-${motif.name}")
+            assertEquals("Motif ${motif.name} fell back to procedural", motif, c.motif)
+            assertEquals(12, c.stars.size)
+        }
+
+        // Verify zero star spacing violations and zero static label overlaps across the entire themed sky
+        val allStars = layout.constellations.flatMap { c -> c.stars.map { c.artistId to it } }
+        for (i in allStars.indices) for (j in i + 1 until allStars.size) {
+            val d = hypot(allStars[i].second.x - allStars[j].second.x, allStars[i].second.y - allStars[j].second.y)
+            assertTrue("stars ${allStars[i].first}/${allStars[j].first} only $d apart", d >= SpaceConstants.MIN_SPACING - 0.01f)
+        }
+        val boxes = layout.constellations.map { it.labelBox }
+        for (i in boxes.indices) for (j in i + 1 until boxes.size) {
+            val a = boxes[i]; val b = boxes[j]
+            val overlaps = a.left < b.right - 0.5f && b.left < a.right - 0.5f && a.top < b.bottom - 0.5f && b.top < a.bottom - 0.5f
+            assertTrue("labels $i and $j overlapped", !overlaps)
         }
     }
 

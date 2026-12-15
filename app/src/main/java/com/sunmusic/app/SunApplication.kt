@@ -14,6 +14,7 @@ import com.sunmusic.app.core.media.PlaybackController
 import com.sunmusic.app.core.metadata.GenreInferenceEngine
 import com.sunmusic.app.core.metadata.MetadataEnrichmentEngine
 import com.sunmusic.app.core.model.AppSettings
+import com.sunmusic.app.core.model.ArtistSummary
 import com.sunmusic.app.core.model.ListenSession
 import com.sunmusic.app.core.network.AppleMusicBridge
 import com.sunmusic.app.core.network.MediaServerClient
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -120,7 +122,9 @@ class SunAppContainer(application: Application) {
         trackDao = database.trackDao(),
         metaDao = database.libraryMetaDao(),
         artworkCache = artworkCache,
-        genreInferenceEngine = genreInferenceEngine
+        genreInferenceEngine = genreInferenceEngine,
+        lastFmApiKeyProvider = { settingsRepository.settingsFlow.first().lastFmApiKey },
+        localLyricsProvider = { track -> lyricsRepository.loadLocalOrServerRawLyrics(track) }
     )
 
     val playbackController: PlaybackController = PlaybackController(
@@ -146,6 +150,17 @@ class SunAppContainer(application: Application) {
     val listenSessionsState: StateFlow<List<ListenSession>> = libraryRepository.listenSessionsFlow
         .stateIn(appScope, SharingStarted.Eagerly, emptyList())
 
+    val constellationArtistShapesState: StateFlow<Map<String, String>?> =
+        settingsRepository.constellationArtistShapesFlow
+            .stateIn(appScope, SharingStarted.Eagerly, null)
+
+    private data class SkyPreloadInputs(
+        val constellationOn: Boolean,
+        val favoritesOnly: Boolean,
+        val artists: List<ArtistSummary>,
+        val shapes: Map<String, String>
+    )
+
     init {
         appScope.launch {
             SkyPreload.loadSavedColors(application)
@@ -153,16 +168,31 @@ class SunAppContainer(application: Application) {
         appScope.launch {
             combine(
                 settingsState.filterNotNull(),
-                librarySnapshotState.filterNotNull()
-            ) { settings, snapshot ->
-                settings.constellationLibrary to snapshot.artists
+                librarySnapshotState.filterNotNull(),
+                constellationArtistShapesState.filterNotNull()
+            ) { settings, snapshot, shapes ->
+                SkyPreloadInputs(
+                    constellationOn = settings.constellationLibrary,
+                    favoritesOnly = settings.constellationFavoritesOnly,
+                    artists = snapshot.artists,
+                    shapes = shapes
+                )
             }
                 .distinctUntilChanged { a, b ->
-                    a.first == b.first && SkyPreload.fingerprint(a.second) == SkyPreload.fingerprint(b.second)
+                    a.constellationOn == b.constellationOn &&
+                        a.favoritesOnly == b.favoritesOnly &&
+                        SkyPreload.fingerprint(a.artists, a.shapes) == SkyPreload.fingerprint(b.artists, b.shapes)
                 }
-                .collectLatest { (constellationOn, artists) ->
-                    if (constellationOn && SkyPreload.visibleArtists(artists).isNotEmpty()) {
-                        SkyPreload.prepare(application, artists, artworkCache)
+                .collectLatest { (constellationOn, favoritesOnly, artists, shapes) ->
+                    if (!constellationOn) return@collectLatest
+                    val shown = SkyPreload.skyArtists(artists, favoritesOnly)
+                    if (SkyPreload.visibleArtists(shown).isNotEmpty()) {
+                        SkyPreload.prepare(application, shown, artworkCache, artistShapes = shapes)
+                    }
+                    // Then the other filter's layout, so flipping All songs / Favorites is instant.
+                    val other = SkyPreload.skyArtists(artists, !favoritesOnly)
+                    if (SkyPreload.visibleArtists(other).isNotEmpty()) {
+                        SkyPreload.prepare(application, other, artworkCache, artistShapes = shapes, publish = false)
                     }
                 }
         }
@@ -172,8 +202,10 @@ class SunAppContainer(application: Application) {
         val settings = settingsState.value ?: return false
         val snapshot = librarySnapshotState.value ?: return false
         if (!settings.constellationLibrary) return true
-        if (SkyPreload.visibleArtists(snapshot.artists).isEmpty()) return true
-        return SkyPreload.peek(snapshot.artists) != null
+        val shapes = constellationArtistShapesState.value ?: return false
+        val shown = SkyPreload.skyArtists(snapshot.artists, settings.constellationFavoritesOnly)
+        if (SkyPreload.visibleArtists(shown).isEmpty()) return true
+        return SkyPreload.peek(shown, shapes) != null
     }
 }
 
@@ -202,6 +234,13 @@ class SunApplication : Application() {
         // Run local startup tasks immediately and check optional media server reachability in parallel
         // so an offline/unreachable server never delays local folder rescans or first-launch setup.
         startupScope.launch {
+            // Purge any legacy online LRCLIB entries from the Now Playing lyrics cache so only
+            // media-server, local sidecar .lrc, embedded file tags, and demo lyrics are shown.
+            runCatching {
+                container.database.libraryMetaDao().deleteCachedLyricsBySource(
+                    com.sunmusic.app.core.lyrics.LyricsRepository.SOURCE_LRCLIB
+                )
+            }
             if (container.database.libraryMetaDao().getLinkedFolders().isNotEmpty()) {
                 container.libraryImporter.schedulePeriodicLinkedFolderRescan()
             }

@@ -11,9 +11,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import com.sunmusic.app.ui.components.rememberArtworkBitmap
+import com.sunmusic.app.ui.constellation.SpaceStatsBackgroundContainer
 import com.sunmusic.app.ui.constellation.SpaceTheme
-import com.sunmusic.app.ui.constellation.StarryNightBackground
-import com.sunmusic.app.ui.constellation.SkyScene
 import com.sunmusic.app.ui.constellation.spaceSunColors
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -74,7 +73,9 @@ import androidx.compose.ui.unit.sp
 import com.sunmusic.app.core.files.ArtworkCache
 import com.sunmusic.app.core.model.ArtistCredits
 import com.sunmusic.app.core.model.ListenSession
+import com.sunmusic.app.core.model.SpaceStatsBackground
 import com.sunmusic.app.core.model.StatsTimeframe
+import com.sunmusic.app.core.model.Track
 import com.sunmusic.app.core.stats.ListeningDayCell
 import com.sunmusic.app.core.stats.RankedStat
 import com.sunmusic.app.core.stats.StatsCalculator
@@ -97,6 +98,7 @@ fun StatsScreen(
     sessions: List<ListenSession>,
     artworkCache: ArtworkCache,
     artistArtworkByName: Map<String, String?> = emptyMap(),
+    trackGenreById: Map<String, String> = emptyMap(),
     savedRecaps: List<YearlyRecap> = emptyList(),
     previewYearlyRecapEarly: Boolean = false,
     onOpenYearlyRecap: (YearlyRecap) -> Unit = {},
@@ -105,20 +107,36 @@ fun StatsScreen(
     bottomPaddingDp: Int,
     /** The constellation look: starry background, glass cards, star trails and a star chart of days. */
     spaceStyle: Boolean = false,
+    spaceStatsBackground: SpaceStatsBackground = SpaceStatsBackground.GALAXY,
     reducedMotion: Boolean = false
 ) {
+    val resolvedSessions = remember(sessions, trackGenreById) {
+        if (trackGenreById.isEmpty()) sessions
+        else sessions.map { s ->
+            if (Track.isValidGenreTag(s.effectiveGenre)) s
+            else {
+                val liveGenre = trackGenreById[s.trackId]
+                if (Track.isValidGenreTag(liveGenre)) s.copy(effectiveGenre = liveGenre!!) else s
+            }
+        }
+    }
     if (spaceStyle) {
         val base = LocalSunColors.current
         CompositionLocalProvider(
             LocalSunColors provides spaceSunColors(base).copy(card = SpaceGlassCard),
             LocalStatsSpace provides true
         ) {
-            StarryNightBackground(Modifier.fillMaxSize(), reducedMotion = reducedMotion, scene = SkyScene.GALAXY, underStatusBar = true, scrollParallax = 0.5f) {
-                StatsContent(sessions, artworkCache, artistArtworkByName, savedRecaps, previewYearlyRecapEarly, onOpenYearlyRecap, onImportStandaloneRecap, onPlaySession, bottomPaddingDp)
+            SpaceStatsBackgroundContainer(
+                style = spaceStatsBackground,
+                modifier = Modifier.fillMaxSize(),
+                reducedMotion = reducedMotion,
+                underStatusBar = true
+            ) {
+                StatsContent(resolvedSessions, artworkCache, artistArtworkByName, savedRecaps, previewYearlyRecapEarly, onOpenYearlyRecap, onImportStandaloneRecap, onPlaySession, bottomPaddingDp)
             }
         }
     } else {
-        StatsContent(sessions, artworkCache, artistArtworkByName, savedRecaps, previewYearlyRecapEarly, onOpenYearlyRecap, onImportStandaloneRecap, onPlaySession, bottomPaddingDp)
+        StatsContent(resolvedSessions, artworkCache, artistArtworkByName, savedRecaps, previewYearlyRecapEarly, onOpenYearlyRecap, onImportStandaloneRecap, onPlaySession, bottomPaddingDp)
     }
 }
 
@@ -537,8 +555,13 @@ private fun StatsContent(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                val subtitle = if (Track.isValidGenreTag(session.effectiveGenre)) {
+                                    "${session.artist} · ${session.effectiveGenre}"
+                                } else {
+                                    session.artist
+                                }
                                 Text(
-                                    text = "${session.artist} · ${session.effectiveGenre}",
+                                    text = subtitle,
                                     fontSize = 12.sp,
                                     color = colors.secondaryInk,
                                     maxLines = 1,

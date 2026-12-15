@@ -12,6 +12,8 @@ import androidx.compose.runtime.derivedStateOf
 import com.sunmusic.app.core.model.ArtworkColorMode
 import com.sunmusic.app.core.model.VisualizerStyle
 import com.sunmusic.app.core.model.ArtistCredits
+import com.sunmusic.app.ui.components.DiscLoader
+import com.sunmusic.app.ui.components.LoaderEntrance
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -831,12 +833,34 @@ fun DiscStageView(
                 )
             }
 
-            // 3. Brief tactile center-hub feedback badge on tap/skip
+            // 3. Brief tactile center-hub feedback badge on tap/skip + buffering DiscLoader
+            var showBufferingLoader by remember { mutableStateOf(playbackState.isBuffering) }
+            LaunchedEffect(playbackState.isBuffering) {
+                if (playbackState.isBuffering) showBufferingLoader = true
+            }
             Box(
                 modifier = Modifier
                     .zIndex(4f)
-                    .offset { IntOffset(centerSlot.x.roundToInt(), centerSlot.y.roundToInt()) }
+                    .offset { IntOffset(centerSlot.x.roundToInt(), centerSlot.y.roundToInt()) },
+                contentAlignment = Alignment.Center
             ) {
+                if (showBufferingLoader && hubFeedbackIcon == null) {
+                    Box(
+                        modifier = Modifier
+                            .size(62.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xA8141412)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        DiscLoader(
+                            isLoading = playbackState.isBuffering,
+                            size = 44.dp,
+                            color = Color.White,
+                            entrance = LoaderEntrance.Pop,
+                            onHidden = { showBufferingLoader = false }
+                        )
+                    }
+                }
                 AnimatedVisibility(
                     visible = hubFeedbackIcon != null,
                     enter = fadeIn(),

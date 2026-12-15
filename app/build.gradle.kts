@@ -80,6 +80,7 @@ dependencies {
     implementation(libs.androidx.media3.common)
 
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.mlkit.language.id)
 
     testImplementation(libs.junit)
     testImplementation("org.json:json:20240303")

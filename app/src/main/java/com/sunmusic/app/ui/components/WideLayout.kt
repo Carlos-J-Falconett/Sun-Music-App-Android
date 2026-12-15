@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
@@ -41,15 +40,13 @@ fun HeaderTabPillSlot(modifier: Modifier = Modifier) {
 }
 
 /**
- * Shared top inset, fixed row height, horizontal padding, and title slot width for every root tab
- * header so page titles, the wide tab pill, and action buttons stay locked in the exact same
- * position when switching tabs.
+ * Shared top inset, fixed row height and horizontal padding for every root tab header so page titles,
+ * the centred wide tab pill, and action buttons stay locked in the exact same position when switching tabs.
  */
 val SunRootHeaderTopPadding = 12.dp
 val SunRootHeaderHeight = 56.dp
 val SunRootHeaderHorizontalPadding = 20.dp
 val SunRootHeaderGap = 12.dp
-val SunRootHeaderTitleWidth = 152.dp
 
 @Composable
 fun SunRootHeader(
@@ -81,8 +78,10 @@ fun SunRootHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(SunRootHeaderGap)
             ) {
+                // Title and actions get equal room either side, so the tab bar sits in the exact centre
+                // of the screen on every tab.
                 Box(
-                    modifier = Modifier.width(SunRootHeaderTitleWidth),
+                    modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart
                 ) {
                     Text(

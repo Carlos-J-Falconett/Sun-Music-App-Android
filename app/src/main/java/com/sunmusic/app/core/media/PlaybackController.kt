@@ -53,6 +53,7 @@ data class PlaybackUiState(
     val queueTracks: List<Pair<QueueEntry, Track>> = emptyList(),
     val currentQueueIndex: Int = -1,
     val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
     val durationMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
@@ -359,12 +360,12 @@ class PlaybackController(
         if (controller == null) {
             pendingPlayAfterConnect = false
             pendingLoad = pendingLoad?.copy(autoPlay = false)
-            _state.update { it.copy(isPlaying = false) }
+            _state.update { it.copy(isPlaying = false, isBuffering = false) }
             publishProgress()
             return
         }
         controller.pause()
-        _state.update { it.copy(isPlaying = false) }
+        _state.update { it.copy(isPlaying = false, isBuffering = false) }
         publishProgress()
         pauseOrFlushSession()
         val pos = currentPositionMs()
@@ -1236,6 +1237,9 @@ class PlaybackController(
 
     private val playerListener = object : Player.Listener {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady) {
+                _state.update { it.copy(isBuffering = false) }
+            }
             if (callHoldTarget == playWhenReady) {
                 // Our own pause/resume for a call, not the user's
                 callHoldTarget = null
@@ -1277,7 +1281,11 @@ class PlaybackController(
             if (isPlaying) {
                 consecutiveErrorCount = 0
             }
-            _state.update { it.copy(isPlaying = isPlaying) }
+            val bufferingNow = !isPlaying &&
+                controller != null &&
+                controller.playWhenReady &&
+                controller.playbackState == Player.STATE_BUFFERING
+            _state.update { it.copy(isPlaying = isPlaying, isBuffering = bufferingNow) }
             publishProgress()
             if (isPlaying) {
                 val track = _state.value.currentTrack
@@ -1293,15 +1301,22 @@ class PlaybackController(
         override fun onPlaybackStateChanged(playbackState: Int) {
             val controller = activeController() ?: return
             if (!isControllerOnActiveEntry(controller)) return
+            val bufferingNow = playbackState == Player.STATE_BUFFERING && controller.playWhenReady
             if (playbackState == Player.STATE_READY) {
                 consecutiveErrorCount = 0
                 val dur = controller.duration
-                if (dur > 0L) {
-                    _state.update { it.copy(durationMs = dur) }
+                _state.update {
+                    it.copy(
+                        isBuffering = false,
+                        durationMs = if (dur > 0L) dur else it.durationMs
+                    )
                 }
                 publishProgress()
             } else if (playbackState == Player.STATE_ENDED) {
+                _state.update { it.copy(isBuffering = false) }
                 skipNext(automatic = true)
+            } else {
+                _state.update { it.copy(isBuffering = bufferingNow) }
             }
         }
 
@@ -1324,7 +1339,7 @@ class PlaybackController(
             val track = _state.value.currentTrack
             val msg = error.localizedMessage ?: "Audio playback failed (${error.errorCodeName})"
             scope.launch { logIssue(track, "PLAYER_ERROR", msg) }
-            _state.update { it.copy(errorBanner = msg, isPlaying = false) }
+            _state.update { it.copy(errorBanner = msg, isPlaying = false, isBuffering = false) }
             publishProgress()
             consecutiveErrorCount++
             if (consecutiveErrorCount < 5 && queueManager.state.nextEntry != null) {
@@ -1432,7 +1447,7 @@ class PlaybackController(
             ?: heardMs.coerceAtLeast(1L)
 
         // When a track finishes naturally (STATE_ENDED), ensure screen-off playback gets full duration credit
-        if (forceQualify && heardMs < durMs / 2L) {
+        if (forceQualify && heardMs <= durMs / 2L) {
             heardMs = durMs
         }
         if (heardMs < 3_000L && !forceQualify) return
@@ -1477,7 +1492,7 @@ class PlaybackController(
     ) {
         val nowWall = System.currentTimeMillis()
         val clampedHeardMs = heardMs.coerceIn(1_000L, durMs.coerceAtLeast(1_000L))
-        val qualified = forceQualify || clampedHeardMs >= 30_000L || clampedHeardMs >= (durMs / 2L)
+        val qualified = forceQualify || clampedHeardMs > (durMs / 2L)
         val session = ListenSession(
             id = sessionId,
             trackId = track.id,

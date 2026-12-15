@@ -89,6 +89,8 @@ import com.sunmusic.app.core.model.Track
 import com.sunmusic.app.core.network.MediaServerConfig
 import com.sunmusic.app.core.network.MediaServerProtocol
 import com.sunmusic.app.core.stats.YearlyRecap
+import com.sunmusic.app.ui.components.DiscLoader
+import com.sunmusic.app.ui.components.LoaderEntrance
 import com.sunmusic.app.ui.components.LocalHeaderTabPill
 import com.sunmusic.app.ui.constellation.ConstellationLibraryScreen
 import com.sunmusic.app.ui.components.LocalWideLayout
@@ -240,9 +242,12 @@ fun SunAppRoot(
     val isLibraryLoaded = loadedSnapshot != null
     val snapshot = loadedSnapshot ?: remember { com.sunmusic.app.core.library.LibrarySnapshot() }
     val preloadedSky by com.sunmusic.app.ui.constellation.SkyPreload.ready.collectAsState()
+    val loadedArtistShapes by container.constellationArtistShapesState.collectAsState()
+    val artistShapeOverrides = loadedArtistShapes.orEmpty()
+    val skyArtists = com.sunmusic.app.ui.constellation.SkyPreload.skyArtists(snapshot.artists, settings.constellationFavoritesOnly)
     val skyReadyForFirstFrame = !settings.constellationLibrary ||
-        com.sunmusic.app.ui.constellation.SkyPreload.visibleArtists(snapshot.artists).isEmpty() ||
-        com.sunmusic.app.ui.constellation.SkyPreload.peek(snapshot.artists) != null ||
+        com.sunmusic.app.ui.constellation.SkyPreload.visibleArtists(skyArtists).isEmpty() ||
+        (loadedArtistShapes != null && com.sunmusic.app.ui.constellation.SkyPreload.peek(skyArtists, artistShapeOverrides) != null) ||
         preloadedSky?.layout?.constellations?.isNotEmpty() == true
     if (isLibraryLoaded && skyReadyForFirstFrame) {
         onStartupContentComposed()
@@ -509,16 +514,25 @@ fun SunAppRoot(
                                     onAddToQueue = { t -> container.playbackController.addToQueue(t) },
                                     onOpenAlbumPage = { album -> pushRoute(TabRoute.AlbumDetail(album.key, "Sky")) },
                                     onShuffleAll = {
-                                        if (snapshot.visibleTracks.isNotEmpty()) {
+                                        // Favorites view: shuffle just the favorites
+                                        val pool = if (settings.constellationFavoritesOnly) snapshot.favorites else snapshot.visibleTracks
+                                        if (pool.isNotEmpty()) {
                                             container.playbackController.playTracks(
-                                                tracks = snapshot.visibleTracks,
+                                                tracks = pool,
                                                 startIndex = null,
-                                                sourceLabel = "SKY · SHUFFLE ALL",
+                                                sourceLabel = if (settings.constellationFavoritesOnly) "SKY · SHUFFLE FAVORITES" else "SKY · SHUFFLE ALL",
                                                 shuffle = true
                                             )
                                         }
                                     },
                                     onHideArtist = { name -> scope.launch { container.libraryRepository.hideArtist(name) } },
+                                    favoritesOnly = settings.constellationFavoritesOnly,
+                                    showLetterIndex = settings.constellationLetterIndex,
+                                    onSetFavoritesOnly = { v -> scope.launch { container.settingsRepository.setConstellationFavoritesOnly(v) } },
+                                    artistShapeOverrides = artistShapeOverrides,
+                                    onSetArtistShape = { artistId, shapeWire ->
+                                        scope.launch { container.settingsRepository.setConstellationArtistShape(artistId, shapeWire) }
+                                    },
                                     onOpenArtistPage = { name -> pushRoute(TabRoute.ArtistDetail(name, "Sky")) }
                                 ) else ShelfScreen(
                                     snapshot = snapshot,
@@ -577,6 +591,10 @@ fun SunAppRoot(
                                     reducedMotion = settings.reducedMotion,
                                     backEnabled = !isNowPlayingOpen,
                                     currentTrackId = playbackState.currentTrack?.id,
+                                    isPlaying = playbackState.isPlaying,
+                                    playbackSourceLabel = playbackState.sourceLabel,
+                                    collectionStyle = settings.constellationCollectionStyle,
+                                    scienceBookMode = settings.constellationScienceBookPlaylists,
                                     onCreatePlaylist = { name ->
                                         scope.launch { container.libraryRepository.createPlaylist(name) }
                                     },
@@ -609,12 +627,23 @@ fun SunAppRoot(
                                     }
                                 )
 
-                                RootTab.STATS -> StatsScreen(
+                                RootTab.STATS -> {
+                                    val trackGenreById = remember(snapshot.allTracks) {
+                                        buildMap {
+                                            snapshot.allTracks.forEach { t ->
+                                                val g = t.effectiveGenre
+                                                if (Track.isValidGenreTag(g)) put(t.id, g)
+                                            }
+                                        }
+                                    }
+                                    StatsScreen(
                                     spaceStyle = settings.constellationLibrary,
+                                    spaceStatsBackground = settings.constellationStatsBackground,
                                     reducedMotion = settings.reducedMotion,
                                     sessions = sessions,
                                     artworkCache = container.artworkCache,
                                     artistArtworkByName = artistArtworkByName,
+                                    trackGenreById = trackGenreById,
                                     savedRecaps = savedRecaps,
                                     previewYearlyRecapEarly = settings.previewYearlyRecapEarly,
                                     onOpenYearlyRecap = { recap -> activeRecapYear = recap.year },
@@ -644,6 +673,7 @@ fun SunAppRoot(
                                     },
                                     bottomPaddingDp = bottomChromePaddingDp
                                 )
+                                }
 
                                 RootTab.SETTINGS -> SettingsScreen(
                                     spaceStyle = settings.constellationLibrary,
@@ -680,6 +710,10 @@ fun SunAppRoot(
                                     onSetPreviewYearlyRecapEarly = { v -> scope.launch { container.settingsRepository.setPreviewYearlyRecapEarly(v) } },
                                     onSetConstellationLibrary = { v -> scope.launch { container.settingsRepository.setConstellationLibrary(v) } },
                                     onSetConstellationSongNamesOnPlanets = { v -> scope.launch { container.settingsRepository.setConstellationSongNamesOnPlanets(v) } },
+                                    onSetConstellationLetterIndex = { v -> scope.launch { container.settingsRepository.setConstellationLetterIndex(v) } },
+                                    onSetConstellationCollectionStyle = { style -> scope.launch { container.settingsRepository.setConstellationCollectionStyle(style) } },
+                                    onSetConstellationScienceBookPlaylists = { v -> scope.launch { container.settingsRepository.setConstellationScienceBookPlaylists(v) } },
+                                    onSetConstellationStatsBackground = { bg -> scope.launch { container.settingsRepository.setConstellationStatsBackground(bg) } },
                                     onSetLibraryIncludesStreamable = { v -> scope.launch { container.settingsRepository.setLibraryIncludesStreamable(v) } },
                                     onOpenMediaServerSetup = { showMediaServerModal = true },
                                     onSetLibraryQuality = { quality ->
@@ -762,8 +796,23 @@ fun SunAppRoot(
                                             showStatus(summary)
                                         }
                                     },
+                                    onRefetchAutoMetadata = {
+                                        showStatus("Re-fetching auto-detected genres & languages...")
+                                        container.metadataEnrichmentEngine.startBatchEnrichment(
+                                            allTracks = snapshot.allTracks,
+                                            recheckAutoDetected = true
+                                        ) { summary ->
+                                            showStatus(summary)
+                                        }
+                                    },
                                     onCancelFetchMissingMetadata = {
                                         container.metadataEnrichmentEngine.cancelActiveEnrichment()
+                                    },
+                                    onSetLastFmApiKey = { key ->
+                                        scope.launch {
+                                            container.settingsRepository.setLastFmApiKey(key)
+                                            showStatus(if (key.isBlank()) "Cleared Last.fm API key (using built-in sources)." else "Saved Last.fm API key.")
+                                        }
                                     },
                                     onRunGenreReview = {
                                         scope.launch {
@@ -1560,17 +1609,32 @@ fun SunAppRoot(
                                 Text("Allow HTTP on local network (LAN / localhost)", fontSize = 12.sp, color = colors.ink)
                             }
 
-                            if (!testResultText.isNullOrBlank()) {
-                                Text(
-                                    text = testResultText!!,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = when (testSucceeded) {
-                                        true -> colors.accent
-                                        false -> colors.danger
-                                        null -> colors.secondaryInk
+                            if (testing || !testResultText.isNullOrBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (testing) {
+                                        DiscLoader(
+                                            isLoading = true,
+                                            size = 24.dp,
+                                            color = colors.accent,
+                                            entrance = LoaderEntrance.Pop
+                                        )
                                     }
-                                )
+                                    if (!testResultText.isNullOrBlank()) {
+                                        Text(
+                                            text = testResultText!!,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = when (testSucceeded) {
+                                                true -> colors.accent
+                                                false -> colors.danger
+                                                null -> colors.secondaryInk
+                                            }
+                                        )
+                                    }
+                                }
                             }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1958,11 +2022,24 @@ fun SunAppRoot(
                                         }
                                     }
                                 ) {
-                                    Text(
-                                        text = if (fetchingMetadata) "Fetching..." else "Fetch missing online",
-                                        color = colors.accentInk,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (fetchingMetadata) {
+                                            DiscLoader(
+                                                isLoading = true,
+                                                size = 22.dp,
+                                                color = colors.accentInk,
+                                                entrance = LoaderEntrance.Pop
+                                            )
+                                        }
+                                        Text(
+                                            text = if (fetchingMetadata) "Fetching..." else "Fetch missing online",
+                                            color = colors.accentInk,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
                             if (!fetchStatus.isNullOrBlank()) {
